@@ -174,7 +174,7 @@ export class Supervisor {
             : spawnNotification({
                 summary: "hlwmi — agent interrupted",
                 body: `${title || key.sessionID}\nintervention: the wm is locked to operator priority`,
-                items: "bring to foreground\nhalt\n",
+                items: "bring to foreground\nbring to foreground and resume\nhalt\n",
                 sessionID: key.sessionID,
             });
         entry.pid = proc.pid;
@@ -200,17 +200,41 @@ export class Supervisor {
     }
 
     /** The reentrant callback landed: perform the action, then re-arm
-     *  the same notification (persistent until lift). */
+     *  the same notification (persistent until lift) — except a
+     *  resumed session, whose notification is retired. */
     async notifAction(sessionID: string, action: string): Promise<void> {
         const key: NotificationKey = sessionID ? { kind: "session", sessionID } : { kind: "engage", sessionID: "" };
         const entry = this.notifications.get(this.keyOf(key));
         if (entry) entry.consumed = true;
+        console.error(`hlwm daemon: notification action '${action}' for ${sessionID || "(engage)"}`);
 
         switch (action) {
             case "focus": {
                 const win = await findSessionWindow(entry?.title ?? sessionID);
                 if (win) await hc("jumpto", win);
+                else console.error(`hlwm daemon: no window found for ${sessionID} — the foreground action was a no-op`);
                 break;
+            }
+            case "focus-resume": {
+                // bring into view AND resume: jumpto + the continuation
+                // prompt + retire this session's notification
+                const win = await findSessionWindow(entry?.title ?? sessionID);
+                if (win) await hc("jumpto", win);
+                const j = this.journal.find((e) => e.sessionID === sessionID);
+                if (j) {
+                    await sendPrompt(sessionID, "user has approved continuation");
+                    this.journal = this.journal.filter((e) => e.sessionID !== sessionID);
+                    await mirrorJournal(this);
+                }
+                // retire the notification (no re-arm)
+                const armed = this.notifications.get(this.keyOf(key));
+                if (armed?.pid) {
+                    try {
+                        process.kill(armed.pid, "TERM");
+                    } catch { /* already gone */ }
+                }
+                this.notifications.delete(this.keyOf(key));
+                return;
             }
             case "halt": {
                 const j = this.journal.find((e) => e.sessionID === sessionID);
@@ -435,6 +459,10 @@ export async function runDaemon(operator: string): Promise<void> {
     sup.lockRefcount = s.refcount;
     await mirrorJournal(sup);
     console.error(`hlwm daemon: supervising suspension (pid ${process.pid}, socket ${DAEMON_SOCKET})`);
+    // KEEP-ALIVE (the dead-socket lesson: runSuspension returning must
+    // NOT end the process — Bun.listen + the notification exit-watchers
+    // are the machinery; the process lives until lift/signal)
+    await new Promise(() => {});
 }
 
 /** stderr + dunst — the dual-channel warning (user requirement). */
