@@ -27,17 +27,16 @@ import type { DaemonRequest, DaemonResponse, DaemonMeta } from "./protocol.js";
 import { DAEMON_META, DAEMON_SOCKET } from "./protocol.js";
 import { readMeta, metaAlive, probeSocket } from "./client.js";
 import { ensureRuntimeDir } from "../runtime.js";
-import { acquire, decrement, release, readState } from "../lock.js";
+import { readState } from "../lock.js";
 import { hc, ensureLockAttr, listClients, matchWindowForTitle } from "../wm.js";
 import { BUILD } from "../build-meta.js";
 import { ordered, scanSessions } from "../probe.js";
 import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js";
-import {
-    spawnNotification, findSessionWindow,
-    ENGAGE_TITLE, ENGAGE_BODY,
-    type NotificationKey,
-} from "../notify.js";
+import { NotifyManager, type NotificationKey } from "../notify-manager.js";
+import { findSessionWindow } from "../notify.js";
+import { getPauseResource } from "../resources/pause.js";
 import { SUSPENDED_TAG } from "../../commands/suspend.js";
+import { soft } from "../soft.js";
 
 interface JournalEntry {
     sessionID: string;
@@ -46,25 +45,16 @@ interface JournalEntry {
     halted: boolean;
 }
 
-interface ArmedNotification {
-    key: NotificationKey;
-    title: string;
-    pid: number;
-    armedAt: number;
-    /** the one-shot reentrant callback already handled this cycle —
-     *  the exit watcher must not double-arm */
-    consumed: boolean;
-    generation: number;
-}
-
-const DAEMON_VERSION = "0.2.1";
+const DAEMON_VERSION = BUILD.version; // imported — never hardcoded (R: version provenance)
 
 export class Supervisor {
     operator: string;
     token: string;
     startedAt = Date.now();
     journal: JournalEntry[] = [];
-    notifications = new Map<string, ArmedNotification>();
+    /** notifications as managed objects (cancellable/awaitable/
+     *  replaceable/recallable) — the daemon owns the manager */
+    notifications = new NotifyManager();
     lifting = false;
     lockRefcount = 0;
     server: any = null;
@@ -73,6 +63,19 @@ export class Supervisor {
         this.operator = operator;
         this.token = [...crypto.getRandomValues(new Uint8Array(32))]
             .map((b) => b.toString(16).padStart(2, "0")).join("");
+        // the event wiring (ZERO polling): the manager's callbacks ARE
+        // the state machine — resolve → dispatch; expiry → re-arm.
+        // A dispatch exception is journalled loudly, never swallowed.
+        this.notifications.onResolved = (key, item) => {
+            this.dispatchAction(key, item).catch((e) => {
+                console.error(`hlwm daemon: ACTION ERROR (${item} for ${key.sessionID || "engage"}):`, e);
+            });
+        };
+        this.notifications.onExpired = (key) => {
+            // do not re-arm a session whose notification was retired
+            if (key.kind === "session" && !this.journal.some((e) => e.sessionID === key.sessionID)) return;
+            this.arm(key, this.journal.find((e) => e.sessionID === key.sessionID)?.title ?? "");
+        };
     }
 
     // ---- lifecycle -------------------------------------------------------
@@ -86,7 +89,7 @@ export class Supervisor {
         // stale socket file from a crashed daemon — unlink
         try {
             await Bun.$`rm -f ${DAEMON_SOCKET}`.quiet();
-        } catch { /* fail-soft */ }
+        } catch (e) { soft("fail-soft", e); }
 
         this.server = Bun.listen({
             unix: DAEMON_SOCKET,
@@ -115,7 +118,7 @@ export class Supervisor {
         await Bun.write(DAEMON_META, JSON.stringify(meta, null, 2) + "\n");
         try {
             await Bun.$`chmod 600 ${DAEMON_META}`.quiet();
-        } catch { /* fail-soft */ }
+        } catch (e) { soft("fail-soft", e); }
     }
 
     /** The startup sequence: lock, tag, interrupt, journal, notifications.
@@ -130,7 +133,8 @@ export class Supervisor {
      *  see them; the suspension does not own them. */
     async runSuspension(): Promise<void> {
         await ensureLockAttr();
-        await acquire(this.operator);
+        const pause = getPauseResource();
+        await pause.engage(this.operator); // the pause resource: locks + announces
         await hc("add", SUSPENDED_TAG).catch(() => {});
 
         const clients = await listClients();
@@ -156,58 +160,31 @@ export class Supervisor {
         this.arm({ kind: "engage", sessionID: "" }, "");
     }
 
-    // ---- notifications (the in-process state machine) --------------------
+    // ---- notifications (the managed-object state machine) ---------------
 
-    arm(key: NotificationKey, title: string): ArmedNotification {
-        const entry: ArmedNotification = {
-            key, title,
-            pid: 0, armedAt: Date.now(), consumed: false,
-            generation: (this.notifications.get(this.keyOf(key))?.generation ?? 0) + 1,
-        };
-        this.notifications.set(this.keyOf(key), entry);
-
-        const proc = key.kind === "engage"
-            ? spawnNotification({
-                summary: ENGAGE_TITLE, body: ENGAGE_BODY,
-                items: "review\n", sessionID: "",
-            })
-            : spawnNotification({
-                summary: "hlwmi — agent interrupted",
-                body: `${title || key.sessionID}\nintervention: the wm is locked to operator priority`,
-                items: "bring to foreground\nbring to foreground and resume\n",
-                sessionID: key.sessionID,
-            });
-        entry.pid = proc.pid;
-
-        // the re-entrancy watcher: the notification closed (expired
-        // without selection, or a selection's one-shot callback is
-        // finishing) — re-arm unless lifted or already re-armed by
-        // the action handler
-        void Promise.resolve(proc.exited).then(async () => {
-            const current = this.notifications.get(this.keyOf(key));
-            if (current !== entry || this.lifting) return;
-            await Bun.sleep(120); // let a racing reentrant callback land first
-            if (this.lifting) return;
-            const now = this.notifications.get(this.keyOf(key));
-            if (now !== entry || now.consumed) return;
-            this.arm(key, title);
-        });
-        return entry;
+    arm(key: NotificationKey, title: string): void {
+        const items = key.kind === "engage"
+            ? "review\n"
+            : "bring to foreground\nbring to foreground and resume\n";
+        this.notifications.arm({ key, title, items });
     }
 
-    keyOf(key: NotificationKey): string {
-        return key.sessionID || "engage";
-    }
-
-    /** The reentrant callback landed: the action arrives AS THE
-     *  VISIBLE ITEM TEXT (dunstify-callback appends the selected item
-     *  verbatim) — map the labels to behaviors. Re-arm the same
-     *  notification (persistent until lift) — except a resumed
-     *  session, whose notification is retired. */
-    async notifAction(sessionID: string, item: string): Promise<void> {
-        const key: NotificationKey = sessionID ? { kind: "session", sessionID } : { kind: "engage", sessionID: "" };
-        const entry = this.notifications.get(this.keyOf(key));
-        if (entry) entry.consumed = true;
+    /** The resolved-action dispatch (the manager's onResolved
+     *  callback — event-driven, never a loop). The action arrives AS
+     *  THE VISIBLE ITEM TEXT (dunstify-callback appends the selected
+     *  item verbatim) — map the labels to behaviors; re-arm unless
+     *  retired. EXCEPTION-FIRST: an unresolvable target THROWS —
+     *  silent no-ops are how dead actions shipped. */
+    async dispatchAction(key: NotificationKey, item: string): Promise<void> {
+        const sessionID = key.sessionID;
+        const entry = this.notifications.get(key);
+        const j = this.journal.find((e) => e.sessionID === sessionID);
+        // the session's identity: the armed handle's title or the
+        // journal — neither is allowed to silently become ""
+        const title = entry?.title ?? j?.title;
+        if (title === undefined) {
+            throw new Error(`no identity for the notification action '${item}' (session ${sessionID || "engage"}): no armed handle, no journal entry`);
+        }
         console.error(`hlwm daemon: notification action '${item}' for ${sessionID || "(engage)"}`);
 
         // the label → behavior mapping (the dunst menu shows these)
@@ -219,30 +196,22 @@ export class Supervisor {
 
         switch (action) {
             case "focus": {
-                const win = await findSessionWindow(entry?.title ?? sessionID);
-                if (win) await hc("jumpto", win);
-                else console.error(`hlwm daemon: no window found for ${sessionID} — the foreground action was a no-op`);
+                const win = await findSessionWindow(title);
+                if (!win) throw new Error(`no window for session ${sessionID} ('${title}') — cannot bring to foreground`);
+                await hc("jumpto", win);
                 break;
             }
             case "focus-resume": {
                 // bring into view AND resume: jumpto + the continuation
                 // prompt + retire this session's notification
-                const win = await findSessionWindow(entry?.title ?? sessionID);
-                if (win) await hc("jumpto", win);
-                const j = this.journal.find((e) => e.sessionID === sessionID);
-                if (j) {
-                    await sendPrompt(sessionID, "user has approved continuation");
-                    this.journal = this.journal.filter((e) => e.sessionID !== sessionID);
-                    await mirrorJournal(this);
-                }
-                // retire the notification (no re-arm)
-                const armed = this.notifications.get(this.keyOf(key));
-                if (armed?.pid) {
-                    try {
-                        process.kill(armed.pid, "TERM");
-                    } catch { /* already gone */ }
-                }
-                this.notifications.delete(this.keyOf(key));
+                const win = await findSessionWindow(title);
+                if (!win) throw new Error(`no window for session ${sessionID} ('${title}') — cannot bring to foreground`);
+                await hc("jumpto", win);
+                if (!j) throw new Error(`cannot resume ${sessionID}: no journal entry`);
+                await sendPrompt(sessionID, "user has approved continuation");
+                this.journal = this.journal.filter((e) => e.sessionID !== sessionID);
+                await mirrorJournal(this);
+                this.notifications.get(key)?.cancel();
                 return;
             }
             case "review": {
@@ -253,10 +222,10 @@ export class Supervisor {
                 break;
             }
             default:
-                console.error(`hlwm daemon: unmapped notification action '${item}' — re-arming only`);
+                throw new Error(`unmapped notification action '${item}'`);
         }
         // re-arm the SAME notification — recursive re-entrancy until lift
-        this.arm(key, entry?.title ?? "");
+        this.arm(key, title);
     }
 
     // ---- wire ---------------------------------------------------------
@@ -284,7 +253,7 @@ export class Supervisor {
             socket.write(JSON.stringify(res) + "\n");
             // one request per connection — close so clients never leak FDs
             socket.end();
-        } catch { /* the client went away */ }
+        } catch (e) { soft("the client went away", e); }
     }
 
     authed(req: DaemonRequest): boolean {
@@ -304,8 +273,11 @@ export class Supervisor {
                 return;
             case "notif-action": {
                 if (!this.authed(req)) return void this.reply(socket, { ok: false, error: "unauthorized" });
-                await this.notifAction(req.sessionID ?? "", req.action ?? "");
-                this.reply(socket, { ok: true });
+                // the managed-object path: RESOLVE the pending handle —
+                // the dispatch happens via the manager's onResolved
+                // callback (event-driven)
+                const resolved = this.notifications.resolve(req.sessionID ?? "", req.action ?? "");
+                this.reply(socket, { ok: resolved });
                 return;
             }
             case "halt": {
@@ -323,7 +295,7 @@ export class Supervisor {
             case "decrement": {
                 // focus: ONE refcount step; lift only when it hits zero
                 if (!this.authed(req)) return void this.reply(socket, { ok: false, error: "unauthorized" });
-                const left = await decrement();
+                const left = await getPauseResource().stepDown();
                 if (left === null || left === 0) {
                     this.reply(socket, { ok: true, state: { ...this.state().state!, refcount: 0 } });
                     await this.lift("focus");
@@ -368,7 +340,7 @@ export class Supervisor {
                 startedAt: this.startedAt,
                 operator: this.operator,
                 interrupted: this.journal,
-                notifications: [...this.notifications.values()].map((n) => ({
+                notifications: this.notifications.list().map((n) => ({
                     sessionID: n.key.sessionID, kind: n.key.kind, pid: n.pid, armedAt: n.armedAt,
                 })),
             },
@@ -396,27 +368,22 @@ export class Supervisor {
     async lift(mode: string): Promise<void> {
         if (this.lifting) return;
         this.lifting = true;
-        await release();
+        await getPauseResource().lift(mode); // the pause resource: releases + announces
         // the journal dies with the suspension
         try {
             const { clearJournal } = await import("../interrupted.js");
             await clearJournal();
-        } catch { /* fail-soft */ }
-        // kill every armed notification (nothing lingers)
-        for (const n of this.notifications.values()) {
-            if (n.pid > 0) {
-                try {
-                    process.kill(n.pid, "TERM");
-                } catch { /* already gone */ }
-            }
-        }
-        this.notifications.clear();
+        } catch (e) { soft("fail-soft", e); }
+        // cancel every managed notification AND close the dunst stack —
+        // killing the blockers alone leaves the popups on screen (the
+        // Mod-u recall fix, R1)
+        this.notifications.cancelAll();
         try {
             this.server?.stop(true);
-        } catch { /* fail-soft */ }
+        } catch (e) { soft("fail-soft", e); }
         try {
             await Bun.$`rm -f ${DAEMON_SOCKET} ${DAEMON_META}`.quiet();
-        } catch { /* fail-soft */ }
+        } catch (e) { soft("fail-soft", e); }
         console.error(`hlwm daemon: suspension lifted (${mode}); socket removed`);
         process.exit(0);
     }
@@ -460,9 +427,21 @@ export async function runDaemon(operator: string): Promise<void> {
     sup.lockRefcount = s.refcount;
     await mirrorJournal(sup);
     console.error(`hlwm daemon: supervising suspension (pid ${process.pid}, socket ${DAEMON_SOCKET})`);
-    // KEEP-ALIVE (the dead-socket lesson: runSuspension returning must
-    // NOT end the process — Bun.listen + the notification exit-watchers
-    // are the machinery; the process lives until lift/signal)
+    // the keep-alive + the event wiring (ZERO polling): the hook
+    // stream child + the listen server hold the event loop alive; the
+    // notification machinery is pure callbacks; the pause resource
+    // announces every transition as a WM hook any process can react to
+    const pause = getPauseResource();
+    pause.onEngaged(({ operator, refcount }) => {
+        console.error(`hlwm daemon: pause engaged (${operator}, refcount ${refcount})`);
+    });
+    pause.onLifted(({ mode }) => {
+        console.error(`hlwm daemon: pause lifted event (${mode})`);
+    });
+    console.error(`hlwm daemon: event wiring done — hook stream + ${sup.notifications.list().length} notification(s) managed`);
+
+    // stay alive until lift/signal; the stream child + the listen
+    // server are the event loop's residents
     await new Promise(() => {});
 }
 
@@ -472,7 +451,7 @@ export function dunstWarn(text: string): void {
         Bun.spawn(["dunstify", "-a", "hlwmi", "-u", "critical", "-t", "10000", "hlwmi daemon", text], {
             stdout: "ignore", stderr: "ignore", stdin: "ignore",
         }).unref?.();
-    } catch { /* fail-soft */ }
+    } catch (e) { soft("fail-soft", e); }
 }
 
 /** Mirror the daemon's journal to the runtime file (the status
@@ -481,5 +460,5 @@ export async function mirrorJournal(sup: Supervisor): Promise<void> {
     try {
         const { saveJournal } = await import("../interrupted.js");
         await saveJournal(sup.journal);
-    } catch { /* fail-soft */ }
+    } catch (e) { soft("fail-soft", e); }
 }

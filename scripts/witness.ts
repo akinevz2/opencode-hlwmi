@@ -17,6 +17,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { soft } from "../src/lib/soft.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GENERATED = path.join(ROOT, "src/completions/generated.ts");
@@ -110,7 +111,7 @@ async function witnessHelp(u: AllowedUtility): Promise<Enrolled> {
             try {
                 const j = JSON.parse(verbHelp);
                 if (j?.data?.text) verbHelp = String(j.data.text);
-            } catch { /* plain help text */ }
+            } catch (e) { soft("plain help text", e); }
             const p = parseHelp(verbHelp);
             subcommands.push(...p.subcommands);
         }

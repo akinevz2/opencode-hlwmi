@@ -20,6 +20,7 @@
 import { runtimeFile } from "./runtime.js";
 import { recordCall } from "./trace.js";
 import { matchWindowForTitle, listClients, hc } from "./wm.js";
+import { soft } from "./soft.js";
 
 const DUNSTIFY_CALLBACK = process.env.HLWMI_DUNSTIFY_CALLBACK ?? `${process.env.HOME}/.local/bin/dunstify-callback`;
 export const NOTIF_APP = "hlwmi";
@@ -86,7 +87,7 @@ export function spawnNotification(opts: {
     try {
         proc.stdin.write(opts.items);
         proc.stdin.end();
-    } catch { /* fail-soft */ }
+    } catch (e) { soft("fail-soft", e); }
     return proc;
 }
 

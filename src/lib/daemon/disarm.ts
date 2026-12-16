@@ -21,6 +21,7 @@ import { daemonFreshnessWarning, BUILD } from "../build-meta.js";
 import { release, readState } from "../lock.js";
 import { clearJournal } from "../interrupted.js";
 import { hc } from "../wm.js";
+import { soft } from "../soft.js";
 
 export interface DisarmReport {
     daemonWasAlive: boolean;
@@ -49,7 +50,7 @@ export async function disarmDaemon(opts: { clearDunst?: boolean } = {}): Promise
             try {
                 process.kill(meta.pid, "TERM");
                 steps.push(`SIGTERM sent to daemon pid ${meta.pid}`);
-            } catch { /* gone */ }
+            } catch (e) { soft("gone", e); }
             await Bun.sleep(400);
         }
     } else {
@@ -66,7 +67,7 @@ export async function disarmDaemon(opts: { clearDunst?: boolean } = {}): Promise
     for (const file of [DAEMON_SOCKET, DAEMON_META]) {
         try {
             Bun.spawnSync(["rm", "-f", file]);
-        } catch { /* absent */ }
+        } catch (e) { soft("absent", e); }
     }
     await clearJournal();
     await hc("remove_attr", "my_hlwmi_lock_pid").catch(() => {});

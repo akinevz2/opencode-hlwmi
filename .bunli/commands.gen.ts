@@ -6,6 +6,7 @@ import { createGeneratedHelpers, registerGeneratedStore } from '@bunli/core'
 
 import Complete from '../src/commands/complete.js'
 import Focus from '../src/commands/focus.js'
+import Observer from '../src/commands/observer.js'
 import Resume from '../src/commands/resume.js'
 import Review from '../src/commands/review.js'
 import Status from '../src/commands/status.js'
@@ -13,12 +14,13 @@ import Suspend from '../src/commands/suspend.js'
 import Unsuspend from '../src/commands/unsuspend.js'
 
 // Narrow list of command names to avoid typeof-cycles in types
-const names = ['complete', 'focus', 'resume', 'review', 'status', 'suspend', 'unsuspend'] as const
+const names = ['complete', 'focus', 'observer', 'resume', 'review', 'status', 'suspend', 'unsuspend'] as const
 type GeneratedNames = typeof names[number]
 
 const modules: Record<GeneratedNames, Command<any>> = {
   'complete': Complete,
   'focus': Focus,
+  'observer': Observer,
   'resume': Resume,
   'review': Review,
   'status': Status,
@@ -40,6 +42,19 @@ const metadata: Record<GeneratedNames, GeneratedCommandMeta> = {
       name: 'focus',
       description: 'give the operator the live WM back (one refcount step) — agents stay frozen',
       path: './src/commands/focus'
+    },
+  'observer': {
+      name: 'observer',
+      description: 'spawn/toggle the purpose-oriented status terminal (the Mod-u observer)',
+      options: {
+        'command': { type: 'z.string.default', required: true, hasDefault: true, default: "hlwm status", description: 'the command whose output the terminal displays', short: 'c', schema: {"type":"zod","method":"default","args":[{"type":"literal","value":"hlwm status"}]}, validator: '(val) => true' },
+        'toggle': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'close the open observer instead of spawning', short: 't', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1183,"end":1188,"loc":{"start":{"line":27,"column":43,"index":1183},"end":{"line":27,"column":48,"index":1188}},"value":false}}]}, validator: '(val) => true' },
+        'live': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'repaint as the previous run completes', short: 'l', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1342,"end":1347,"loc":{"start":{"line":31,"column":41,"index":1342},"end":{"line":31,"column":46,"index":1347}},"value":false}}]}, validator: '(val) => true' },
+        'watch': { type: 'z.number.optional', required: false, hasDefault: false, description: 'repaint every N seconds (watch mode)', short: 'w', schema: {"type":"zod","method":"optional","args":[]}, validator: '(val) => true' },
+        'distracting': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'grab focus on show; hide on focus loss', short: 'd', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1650,"end":1655,"loc":{"start":{"line":39,"column":48,"index":1650},"end":{"line":39,"column":53,"index":1655}},"value":false}}]}, validator: '(val) => true' },
+        'tiling': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'spawn in the current tiling frame instead of floating bottom-right', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1806,"end":1811,"loc":{"start":{"line":43,"column":43,"index":1806},"end":{"line":43,"column":48,"index":1811}},"value":false}}]}, validator: '(val) => true' }
+      },
+      path: './src/commands/observer'
     },
   'resume': {
       name: 'resume',

@@ -33,6 +33,19 @@ const ROOT = path.resolve(import.meta.dir, "..");
 const SRC_DIRS = [path.join(ROOT, "src"), path.join(ROOT, "scripts")];
 const SELF = path.join("scripts", "lint-invariants.ts");
 
+function* walk(dir: string): Generator<string> {
+    for (const entry of readdirSync(dir)) {
+        const full = path.join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+            if (entry === "node_modules" || entry === "dist" || entry === ".git") continue;
+            yield* walk(full);
+        } else if (/\.(ts|js)$/.test(entry) && !/\.(test|spec)\.ts$/.test(entry)) {
+            yield full;
+        }
+    }
+}
+
 const failures: string[] = [];
 let checked = 0;
 
@@ -78,8 +91,10 @@ for (const dir of SRC_DIRS) {
 
             // I2 — bare wrapped-utility argv[0] (direct or via the
             // spawn-file argument of hcRaw/Bun.spawn — a bare PATH
-            // name would hit an agentic shim and loop)
-            const bareUtil = window.match(
+            // name would hit an agentic shim and loop). SAME-LINE only:
+            // generated bash template text is not a Bun argv.
+            const lineText = lines[i];
+            const bareUtil = lineText.match(
                 /(?:Bun\.spawn(Sync)?\(\s*\[|hcRaw\()\s*"(herbstclient|herbstutil|herbctl)"/,
             );
             if (bareUtil) {
@@ -151,11 +166,37 @@ for (const dir of SRC_DIRS) {
     if (!server.includes("build: { ...BUILD }")) {
         failures.push("src/lib/daemon/server.ts: I6 — writeMeta must record the daemon's build (build: { ...BUILD })");
     }
+    if (/DAEMON_VERSION\s*=\s*["']\d/.test(server)) {
+        failures.push("src/lib/daemon/server.ts: I6 — never hardcode the version; use BUILD.version (package.json import)");
+    }
     const touchpoints = ["src/commands/suspend.ts", "src/commands/resume.ts", "src/commands/unsuspend.ts", "src/commands/focus.ts"];
     for (const t of touchpoints) {
         const text = readFileSync(path.join(ROOT, t), "utf8");
         if (!text.includes("daemonFreshnessWarning")) {
             failures.push(`${t}: I6 — the daemon touchpoint must assert daemonFreshnessWarning (stale-daemon detection)`);
+        }
+    }
+}
+
+// I7 — NO EMPTY CATCH HANDLERS: a catch body containing nothing but
+// comments is a masked error. Every catch must ACT (a call — the
+// shared soft(context, e), console.error, a throw) — comments alone
+// fail. Comment lines are stripped before the check.
+{
+    for (const file of walk(path.join(ROOT, "src"))) {
+        const rel = path.relative(ROOT, file);
+        if (rel === "lib/soft.ts") continue;
+        const text = readFileSync(file, "utf8");
+        const stripped = text.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+        for (const m of stripped.matchAll(/catch\s*(?:\([^)]*\))?\s*\{([^}]*)\}/g)) {
+            const body = m[1];
+            const line = stripped.slice(0, m.index).split("\n").length;
+            // a body ACTS when it calls, or decides (break/return X/
+            // continue); a bare `return;`/comment-only swallow fails
+            const decides = /\b(break|continue)\b|\breturn\s+\S|\bthrow\b|[\w.]+\s*\(/.test(body);
+            if (!decides) {
+                failures.push(`${rel}:${line}: I7 — empty catch handler; use the shared soft(context, e) (lib/soft.ts) or throw`);
+            }
         }
     }
 }

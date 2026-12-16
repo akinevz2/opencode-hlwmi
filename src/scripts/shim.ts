@@ -19,6 +19,7 @@
 // escape hatch for emergencies is calling those paths directly).
 
 import path from "node:path";
+import { soft } from "../lib/soft.js";
 
 const ROOT = path.resolve(path.dirname(import.meta.path ?? import.meta.url.replace(/^file:\/\//, "")), "..");
 
@@ -107,7 +108,7 @@ async function emit(dir: string): Promise<ShimResult> {
         const link = path.join(dir, name);
         try {
             await Bun.$`rm -f ${link}`.quiet();
-        } catch { /* absent */ }
+        } catch (e) { soft("absent", e); }
         await Bun.$`ln -s hlwm-shim ${link}`.quiet();
     }
     return { dir, script, names: [...SHIM_NAMES] };
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
     let current: string | null = null;
     try {
         current = await Bun.file(file).text();
-    } catch { /* absent */ }
+    } catch (e) { soft("absent", e); }
     if (current !== expected) {
         console.error(`shim check FAILED: ${file} is missing or differs from the generated source — run 'make shims'`);
         process.exit(1);

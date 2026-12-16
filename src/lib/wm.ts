@@ -19,6 +19,7 @@
 import { recordCall } from "./trace.js";
 import { readlinkSync, statSync } from "node:fs";
 import path from "node:path";
+import { soft } from "./soft.js";
 
 /** The lock attribute (see LOCK_ATTR note below). */
 export const HERBSTCLIENT = "herbstclient";
@@ -72,7 +73,7 @@ export function resolveUtility(name: string): string | null {
                 resolvedCache.set(name, candidate);
                 return candidate;
             }
-        } catch { /* try the next */ }
+        } catch (e) { soft("try the next", e); }
     }
     // one-shot fallback (the toolchain may live elsewhere)
     const proc = Bun.spawnSync(["bash", "-c", `command -v ${name} 2>/dev/null`], {

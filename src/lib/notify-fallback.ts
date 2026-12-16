@@ -5,17 +5,18 @@
 // fail-soft path resume/unsuspend take when the daemon is gone).
 
 import { runtimeFile, readText } from "./runtime.js";
+import { soft } from "./soft.js";
 
 export async function killLoops(): Promise<void> {
     for (const file of await listPidFiles()) {
         if (file.pid > 0) {
             try {
                 process.kill(file.pid, "TERM");
-            } catch { /* already gone */ }
+            } catch (e) { soft("already gone", e); }
         }
         try {
             Bun.spawnSync(["rm", "-f", file.name]);
-        } catch { /* fail-soft */ }
+        } catch (e) { soft("fail-soft", e); }
     }
 }
 
@@ -32,7 +33,7 @@ async function listPidFiles(): Promise<Array<{ name: string; pid: number }>> {
             try {
                 const pid = Number((await Bun.file(name).text()).trim());
                 if (Number.isFinite(pid) && pid > 0) res.push({ name, pid });
-            } catch { /* fail-soft */ }
+            } catch (e) { soft("fail-soft", e); }
         }
         return res;
     } catch {

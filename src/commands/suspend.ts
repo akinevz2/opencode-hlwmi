@@ -24,6 +24,7 @@ import { spawnDaemonDetached } from "../lib/self.js";
 import { probeSocket, readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
 import { dunstWarn } from "../lib/daemon/server.js";
 import { daemonFreshnessWarning } from "../lib/build-meta.js";
+import { soft } from "../lib/soft.js";
 
 export const SUSPENDED_TAG = "suspended";
 
@@ -97,32 +98,28 @@ export default defineCommand({
         // IMMEDIATE feedback (the silent-8s lesson: the keybind felt dead)
         console.log("hlwmi: suspension starting — daemon spawned, waiting for its handshake…");
 
-        // wait for the handshake (the socket answering ping) + the
-        // BUILD-MISMATCH assertion: a daemon built from an earlier
-        // commit never supervises a suspension of this binary
-        console.log("hlwmi: waiting for the daemon handshake…");
-        const deadline = Date.now() + 15000;
-        while (Date.now() < deadline) {
-            const res = await probeSocket(1500);
-            if (res?.alive) {
-                const meta = await readMeta();
-                const stale = daemonFreshnessWarning(meta);
-                if (stale) {
-                    console.error(stale);
-                    dunstWarn(stale);
-                    process.exit(6);
-                }
-                console.log(
-                    `hlwmi suspended — daemon supervising (pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET}, build ${meta?.build?.sha ?? "unknown"})`,
-                );
-                return;
-            }
-            await Bun.sleep(150);
+        // the EVENT-DRIVEN handshake: the daemon announces its readiness
+        // as a WM hook (hlwmi_daemon_ready) — the CLI awaits the hook
+        // (zero polling); the BUILD-MISMATCH assertion runs once the
+        // meta lands
+        console.log("hlwmi: waiting for the daemon handshake (hook-driven)…");
+        const ready = await getPauseResource().onceReady(15000);
+        if (!ready) {
+            const line = "hlwmi: the suspension daemon did not announce its readiness within 15s";
+            console.error(line);
+            dunstWarn(line);
+            process.exit(5);
         }
-        const line = "hlwmi: the suspension daemon did not answer its handshake within 8s";
-        console.error(line);
-        dunstWarn(line);
-        process.exit(5);
+        const meta = await readMeta();
+        const stale = daemonFreshnessWarning(meta);
+        if (stale) {
+            console.error(stale);
+            dunstWarn(stale);
+            process.exit(6);
+        }
+        console.log(
+            `hlwmi suspended — daemon supervising (pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET}, build ${meta?.build?.sha ?? "unknown"})`,
+        );
     },
 });
 
@@ -155,6 +152,6 @@ export async function isKeybindOrigin(): Promise<boolean> {
             const stat = await Bun.file(`/proc/${pid}/stat`).text();
             pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) || 1;
         }
-    } catch { /* fail-soft */ }
+    } catch (e) { soft("fail-soft", e); }
     return false;
 }

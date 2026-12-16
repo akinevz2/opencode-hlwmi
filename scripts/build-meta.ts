@@ -12,6 +12,7 @@
 // still carries the last release's id; the build always rewrites it).
 
 import path from "node:path";
+import { soft } from "../src/lib/soft.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const OUT = path.join(ROOT, "src/generated/build-id.json");
@@ -25,7 +26,7 @@ try {
         stdin: "ignore",
     });
     if (proc.exitCode === 0) sha = proc.stdout.toString().trim();
-} catch { /* no git — keep unknown */ }
+} catch (e) { soft("no git — keep unknown", e); }
 const builtAt = new Date().toISOString();
 
 await Bun.$`mkdir -p ${path.dirname(OUT)}`.quiet();

@@ -11,9 +11,9 @@ export function recordCall(file: string, args: string[]): void {
     if (sink) {
         try {
             // append-and-close, never wedge the caller
-            Bun.write(Bun.file(sink, { append: true }) as any, line + "\n").catch(() => {});
-        } catch {
-            /* fail-soft */
+            Bun.write(Bun.file(sink, { append: true }) as any, line + "\n").catch((e) => console.error("[trace] write failed:", e));
+        } catch (e) {
+            console.error("[trace] sink open failed:", e);
         }
     }
 }

@@ -6,6 +6,8 @@
 // state comes ONLY from the opencode API (no filesystem scraping of
 // session data) — this dir holds only hlwmi's own ephemera.
 
+import { soft } from "./soft.js";
+
 const RUNTIME_BASE = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`;
 
 export const RUNTIME_DIR = `${RUNTIME_BASE}/hlwmi`;
@@ -17,8 +19,8 @@ export function runtimeFile(name: string): string {
 export async function ensureRuntimeDir(): Promise<void> {
     try {
         await Bun.$`mkdir -p ${RUNTIME_DIR}`.quiet();
-    } catch {
-        /* fail-soft */
+    } catch (e) {
+        soft("ensureRuntimeDir mkdir", e);
     }
 }
 
