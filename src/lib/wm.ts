@@ -17,7 +17,8 @@
 // no hardcoded WM-reported values.
 
 import { recordCall } from "./trace.js";
-import { readlinkSync } from "node:fs";
+import { readlinkSync, statSync } from "node:fs";
+import path from "node:path";
 
 /** The lock attribute (see LOCK_ATTR note below). */
 export const HERBSTCLIENT = "herbstclient";
@@ -62,7 +63,12 @@ export function resolveUtility(name: string): string | null {
     if (cached) return cached;
     for (const candidate of UTILITY_CANDIDATES[name] ?? []) {
         try {
-            if (Bun.file(candidate).exists() && !isShimPath(candidate)) {
+            // SYNC existence check (statSync): Bun.file().exists()
+            // returns a PROMISE — used bare it is always truthy, so a
+            // nonexistent later candidate (e.g. /usr/local/bin/…) was
+            // returned and the spawn died with ENOENT.
+            const exists = statSync(candidate).isFile();
+            if (exists && !isShimPath(candidate)) {
                 resolvedCache.set(name, candidate);
                 return candidate;
             }
