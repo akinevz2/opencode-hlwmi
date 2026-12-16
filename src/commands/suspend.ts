@@ -17,8 +17,8 @@ import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 
 import { OPERATOR_CONFIG } from "../lib/config.js";
-import { readState } from "../lib/lock.js";
 import { hc, ensureLockAttr } from "../lib/wm.js";
+import { readState } from "../lib/lock.js";
 import { ensureRuntimeDir } from "../lib/runtime.js";
 import { ensureDaemon } from "../lib/resources/ensure.js";
 import { readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
@@ -56,39 +56,28 @@ export default defineCommand({
 
         await ensureRuntimeDir();
 
-        // already locked? notify the status, do not suspend again
-        const state = await readState();
-        if (state.locked) {
-            const line =
-                `hlwmi is already suspended — no need to suspend a suspended session ` +
-                `(owner ${state.owner}, refcount ${state.refcount}${state.lockPid ? `, locking pid ${state.lockPid}` : ""})`;
-            console.error(line);
-            if (!state.lockPidAlive) {
-                console.error("  NOTE: the locking pid is DEAD — 'hlwm resume --force' recovers");
-            }
-            dunstWarn(line);
-            process.exit(0);
-        }
-
-        // a live daemon? the socket exists and answers — dual warning
-        const probed = await probeSocket();
-        if (probed?.alive) {
-            const meta = await readMeta();
-            const line =
-                `hlwmi daemon already supervising a suspension ` +
-                `(pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET}) — nothing to do`;
-            console.error(line);
-            dunstWarn(line);
-            process.exit(0);
-        }
-
         await ensureLockAttr();
 
-        // the CAUSAL FRESH launch: ensureDaemon spawns the daemon and
-        // awaits its readiness hook (the handshake); BUILD MISMATCH →
-        // thrown (the daemon and this binary must be the same build)
+        // the CAUSAL FRESH launch: ensure the daemon (launch --adopt if
+        // the socket is dead) — then, IF UNLOCKED, the RUNNING daemon
+        // consumes daemon:suspend (the fresh suspension in place: the
+        // observer's keeper daemon engages it — no second daemon); a
+        // HELD lock is the refusal (never suspend a suspension)
+        const lockState = await readState();
+        if (lockState.locked) {
+            const line =
+                `hlwmi is already suspended — no need to suspend a suspended session ` +
+                `(owner ${lockState.owner}, refcount ${lockState.refcount})`;
+            console.error(line);
+            dunstWarn(line);
+            process.exit(0);
+        }
         try {
-            const meta = await ensureDaemon({ fresh: true, operator: process.env.USER ?? "unknown" });
+            const meta = await ensureDaemon({ operator: process.env.USER ?? "unknown" });
+            const res = await authedCall({ op: "suspend", who: "cli" });
+            if (!res?.ok) {
+                throw new Error(res?.error ?? "the daemon did not accept the suspension");
+            }
             console.log(
                 `hlwmi suspended — daemon supervising (pid ${meta.pid}, socket ${DAEMON_SOCKET}, build ${meta.build?.sha ?? "unknown"})`,
             );

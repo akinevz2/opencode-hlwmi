@@ -141,7 +141,7 @@ export class Supervisor {
     async runSuspension(): Promise<void> {
         await ensureLockAttr();
         const pause = getPauseResource();
-        await pause.engage(this.operator); // the pause resource: locks + announces
+        this.lockRefcount = await pause.engage(this.operator); // the pause resource: locks + announces
         await hc("add", SUSPENDED_TAG).catch(() => {});
 
         const clients = await listClients();
@@ -375,6 +375,19 @@ export class Supervisor {
             );
             this.observers.set("main", term);
             reply(socket, { ok: true, state: this.state().state });
+        });
+        consumer<any, void>("daemon:suspend", async ({ socket }) => {
+            // the FRESH suspension on the RUNNING daemon (the observer's
+            // keeper daemon engages it — no second daemon, no refusal)
+            try {
+                await this.runSuspension();
+                reply(socket, { ok: true, state: this.state().state });
+            } catch (e) {
+                const line = `hlwm daemon: suspension startup failed: ${e instanceof Error ? e.message : String(e)}`;
+                console.error(line);
+                dunstWarn(line);
+                reply(socket, { ok: false, error: line });
+            }
         });
         consumer<any, void>("daemon:decrement", async ({ socket }) => {
             // focus: ONE refcount step; lift only when it hits zero
