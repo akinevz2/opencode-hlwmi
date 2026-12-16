@@ -26,6 +26,7 @@ const OPERATOR_COMMANDS = [
     "review",
     "status",
     "complete",
+    "observer",
 ];
 
 const argv = process.argv.slice(2);
@@ -42,6 +43,7 @@ if (verb !== undefined && OPERATOR_COMMANDS.includes(verb)) {
         review: await import("./commands/review.js"),
         status: await import("./commands/status.js"),
         complete: await import("./commands/complete.js"),
+        observer: await import("./commands/observer.js"),
     };
     for (const v of OPERATOR_COMMANDS) {
         cli.command((modules as any)[v].default);
