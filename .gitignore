@@ -1,4 +1,4 @@
-node_modules/
 dist/
 /hlwm
 /hlwm.map
+src/generated/build-id.json
