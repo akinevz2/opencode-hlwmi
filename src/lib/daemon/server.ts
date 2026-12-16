@@ -59,6 +59,21 @@ interface JournalEntry {
 
 const DAEMON_VERSION = BUILD.version; // imported — never hardcoded (R: version provenance)
 
+/** the TYPED consumer surface (the review: consumer<any, void> is
+ *  replaced by the structural types — the socket shape is what the
+ *  reply() uses; the req the ops read; the supervisor the closures
+ *  bind). The registry map stays heterogeneous BY DESIGN — the safety
+ *  lives at every registration site. */
+interface DaemonSocket {
+    write(data: string): unknown;
+    end(): unknown;
+}
+interface DaemonOpCtx {
+    socket: DaemonSocket;
+    req: DaemonRequest;
+    sup: Supervisor;
+}
+
 export class Supervisor {
     operator: string;
     token: string;
@@ -370,24 +385,24 @@ export class Supervisor {
     /** the DECLARATIVE consumer registrations: every socket op is a
      *  named-namespace:action consumer (the structure is the data). */
     private registerConsumers(): void {
-        const reply = (socket: any, res: DaemonResponse) => this.reply(socket, res);
+        const reply = (socket: DaemonSocket, res: DaemonResponse) => this.reply(socket, res);
 
-        consumer<any, void>("daemon:ping", async ({ socket }: { socket: any }) => {
+        consumer<DaemonOpCtx, void>("daemon:ping", async ({ socket }: DaemonOpCtx) => {
             reply(socket, { ok: true, alive: true, ready: !this.lifting });
         });
-        consumer<any, void>("daemon:auth", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
+        consumer<DaemonOpCtx, void>("daemon:auth", async ({ socket, req }: DaemonOpCtx) => {
             reply(socket, this.authed(req) ? { ok: true, role: req.who ?? "client" } : { ok: false, error: "unauthorized" });
         });
-        consumer<any, void>("daemon:status", async ({ socket }: { socket: any }) => {
+        consumer<DaemonOpCtx, void>("daemon:status", async ({ socket }: DaemonOpCtx) => {
             reply(socket, this.state());
         });
-        consumer<any, void>("daemon:notif-action", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
+        consumer<DaemonOpCtx, void>("daemon:notif-action", async ({ socket, req }: DaemonOpCtx) => {
             // the managed-object path: RESOLVE the pending handle — the
             // dispatch happens via the manager's onResolved callback
             const resolved = this.notifications.resolve(req.sessionID ?? "", req.action ?? "");
             reply(socket, { ok: resolved });
         });
-        consumer<any, void>("daemon:observer-toggle", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
+        consumer<DaemonOpCtx, void>("daemon:observer-toggle", async ({ socket, req }: DaemonOpCtx) => {
             // the Mod-u toggle: open → dismiss (the stdio "exit");
             // none → spawn + hold the handle (the stdio pipe outlives
             // the CLI invocations)
@@ -407,7 +422,7 @@ export class Supervisor {
             this.observers.set("main", term);
             reply(socket, { ok: true, state: this.state().state as any });
         });
-                consumer<any, void>("daemon:resign", async ({ socket }: { socket: any }) => {
+                consumer<DaemonOpCtx, void>("daemon:resign", async ({ socket }: DaemonOpCtx) => {
             // THE RESIGN PROTOCOL (the stale replacement's handshake):
             // a younger client of a FRESH build asks the stale daemon
             // to step aside — the daemon initiates its OWN
@@ -421,14 +436,14 @@ export class Supervisor {
             console.error("hlwm daemon: RESIGNED (a younger client of a fresh build requested the handover)");
             process.exit(0);
         });
-consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
+consumer<DaemonOpCtx, void>("daemon:decrement", async ({ socket }: DaemonOpCtx) => {
             // FOCUS event: the machine owns the transition (refcount 0
             // = the dynamic unlocked edge)
             await this.machine!.fire("FOCUS", this.opCtx());
             reply(socket, this.state());
             if (this.machine!.state === "unlocked") await this.teardown();
         });
-        consumer<any, void>("daemon:lift", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
+        consumer<DaemonOpCtx, void>("daemon:lift", async ({ socket, req }: DaemonOpCtx) => {
             // RESUME / UNSUSPEND events: the machine owns the lift (the
             // recall + the continuation are its declared messages —
             // the fold completes BEFORE the teardown)
@@ -436,7 +451,7 @@ consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
             reply(socket, { ok: true, state: this.state().state as any });
             if (this.machine!.state === "unlocked") await this.teardown();
         });
-        consumer<any, void>("daemon:suspend", async ({ socket }: { socket: any }) => {
+        consumer<DaemonOpCtx, void>("daemon:suspend", async ({ socket }: DaemonOpCtx) => {
             // the SUSPEND event: the fresh suspension on the RUNNING
             // daemon (the observer's keeper daemon engages it — no
             // second daemon, no refusal). A failed startup releases
@@ -454,7 +469,7 @@ consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
                 throw e;
             }
         });
-        consumer<any, void>("daemon:review", async ({ socket }: { socket: any }) => {
+        consumer<DaemonOpCtx, void>("daemon:review", async ({ socket }: DaemonOpCtx) => {
             // notification sync: re-show every agent-focus notification
             for (const e of this.journal) this.arm({ kind: "session", sessionID: e.wid }, e.title);
             this.arm({ kind: "engage", sessionID: "" }, "");
