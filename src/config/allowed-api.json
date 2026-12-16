@@ -1,0 +1,30 @@
+{
+  "$schema": "./allowed-api.schema.json",
+  "comment": "Utilities agents may reach through the hlwm gateway. Each entry's completion surface is witnessed at compile time and enrolled into the binary. Adding an entry requires the utility to expose a stable completions mechanism.",
+  "allow": [
+    {
+      "name": "herbstclient",
+      "path": "/usr/bin/herbstclient",
+      "completions": {
+        "method": "hlwm-native",
+        "witness": ["list_commands"]
+      }
+    },
+    {
+      "name": "herbstutil",
+      "path": "herbstutil",
+      "completions": {
+        "method": "cli-parse",
+        "witness": ["--help"]
+      }
+    },
+    {
+      "name": "herbctl",
+      "path": "herbctl",
+      "completions": {
+        "method": "bunli-generated",
+        "witness": ["completions", "--help"]
+      }
+    }
+  ]
+}

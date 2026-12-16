@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hlwmi operator config",
+  "type": "object",
+  "properties": {
+    "comment": { "type": "string" },
+    "operators": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "allow_non_tty": { "type": "boolean", "default": false }
+  },
+  "required": ["operators"]
+}

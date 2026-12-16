@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hlwmi allowed api",
+  "type": "object",
+  "properties": {
+    "comment": { "type": "string" },
+    "allow": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][\\w-]*$" },
+          "path": { "type": "string" },
+          "completions": {
+            "type": "object",
+            "properties": {
+              "method": { "enum": ["hlwm-native", "cli-parse", "bunli-generated"] },
+              "witness": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["method", "witness"]
+          }
+        },
+        "required": ["name", "path", "completions"]
+      }
+    }
+  },
+  "required": ["allow"]
+}

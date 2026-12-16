@@ -1,0 +1,8 @@
+{
+  "$schema": "./operator.schema.json",
+  "comment": "Human operators allowed to take the agent lock. suspend refuses anyone else (spec \u00a72: HUMAN ONLY).",
+  "operators": [
+    "kine"
+  ],
+  "allow_non_tty": false
+}
