@@ -7,15 +7,17 @@
     "hlwm": "./dist/hlwm"
   },
   "scripts": {
-    "build": "bun scripts/build-meta.ts && bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map; bun build --compile src/daemon-main.ts --outfile dist/hlwm-daemon",
-    "completions": "bun src/scripts/witness.ts"
+    "build": "bun x tsc --noEmit && bun scripts/build-meta.ts && bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map; bun build --compile src/daemon-main.ts --outfile dist/hlwm-daemon",
+    "completions": "bun scripts/witness.ts"
   },
   "dependencies": {
     "@bunli/core": "latest",
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "@tsconfig/bun": "^1.0.12",
     "@types/bun": "latest",
-    "bunli": "latest"
+    "bunli": "latest",
+    "typescript": "^7.0.2"
   }
 }

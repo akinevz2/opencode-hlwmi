@@ -128,11 +128,13 @@ export class PauseMachine {
     onState(fn: (s: PauseState) => void): () => void {
         if (!this.listeners.has("state")) this.listeners.set("state", new Set());
         this.listeners.get("state")!.add(fn);
-        return () => this.listeners.get("state")?.delete(fn);
+        return () => {
+            this.listeners.get("state")?.delete(fn);
+        };
     }
 
     private fireListeners(s: PauseState): void {
-        for (const { fn } of this.listeners.get("state") ?? []) {
+        for (const fn of this.listeners.get("state") ?? []) {
             try {
                 fn(s);
             } catch (e) {

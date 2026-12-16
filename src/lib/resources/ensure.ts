@@ -18,10 +18,12 @@
 //   every launch     → awaited to its readiness hook + build-freshness
 //                      assertion (BUILD MISMATCH throws)
 
-import { readMeta, metaAlive, type DaemonMeta } from "../daemon/client.js";
+import { readMeta, metaAlive } from "../daemon/client.js";
+import type { DaemonMeta } from "../daemon/protocol.js";
 import { spawnDaemonDetached } from "../self.js";
 import { daemonFreshnessWarning, BUILD } from "../build-meta.js";
 import { getHookStream } from "./hooks.js";
+import { soft } from "../soft.js";
 import { readState } from "../lock.js";
 import { resolveUtility } from "../wm.js";
 import { ResolutionError } from "../soft.js";

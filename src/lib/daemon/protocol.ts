@@ -19,6 +19,7 @@ export type DaemonOp =
     | "auth"
     | "notif-action"
     | "observer-toggle"
+    | "suspend"
     | "observer-close"
     | "halt"
     | "decrement"
@@ -30,6 +31,7 @@ export interface DaemonRequest {
     /** the 0600 token from daemon.json — the delegation credential */
     token?: string;
     sessionID?: string;
+    title?: string;
     action?: "focus" | "halt" | "review";
     mode?: "resume" | "unsuspend" | "force";
     who?: "operator" | "loop" | "agent" | "cli";
@@ -52,7 +54,7 @@ export interface DaemonStateView {
     refcount: number;
     startedAt: number;
     operator: string;
-    interrupted: Array<{ sessionID: string; title: string; interruptedAt: number; halted: boolean }>;
+    interrupted: Array<{ wid: string; title: string; interruptedAt: number; halted: boolean }>;
     notifications: Array<{ sessionID: string; kind: "session" | "engage"; pid: number; armedAt: number }>;
 }
 

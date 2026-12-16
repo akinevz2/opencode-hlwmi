@@ -71,6 +71,6 @@ export type MessageSpec<C> = Record<string, Op<C>[]>;
 export function bindMessages<C>(resource: string, spec: MessageSpec<C>): void {
     for (const [name, ops] of Object.entries(spec)) {
         const fullName = name.includes(":") ? name : `${resource}:${name}`;
-        consumer(fullName, foldOps(ops));
+        consumer(fullName, (async (ctx: any) => (foldOps(ops) as any)(ctx)));
     }
 }

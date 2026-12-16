@@ -143,8 +143,8 @@ export class NotifyManager {
         const generation = (this.generations.get(k) ?? 0) + 1;
         this.generations.set(k, generation);
         const notif = new ManagedNotification(opts, generation, {
-            onExpired: (n) => this.onExpired(n),
-            onResolved: (n, item) => this.onResolved(n, item),
+            onExpired: (n) => this._handleExpired(n),
+            onResolved: (n, item) => this._handleResolved(n, item),
         });
         this.notifications.set(k, notif);
         return notif;
@@ -168,12 +168,12 @@ export class NotifyManager {
         return true;
     }
 
-    private onExpired(n: ManagedNotification): void {
+    private _handleExpired(n: ManagedNotification): void {
         // expiry: the OWNER reacts via the callback (re-arm) — no queue
         this.onExpired(n.key);
     }
 
-    private onResolved(n: ManagedNotification, item: string): void {
+    private _handleResolved(n: ManagedNotification, item: string): void {
         this.results.set(n.key.sessionID || n.key.kind, item);
         this.onResolved(n.key, item);
     }

@@ -34,11 +34,11 @@ import { ordered, scanSessions } from "../probe.js";
 import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js";
 import { NotifyManager, type NotificationKey } from "../notify-manager.js";
 import { findSessionWindow } from "../notify.js";
-import { PauseMachine, hostPauseMachine, type PauseMachineHost } from "../resources/pause-machine.js";
+import { PauseMachine, hostPauseMachine } from "../resources/pause-machine.js";
 import { consumer, dispatch, hasConsumer } from "../resources/handlers.js";
-import { assertDaemonDependencies } from "../resources/ensure.js";
-import { SessionClient } from "../resources/session-client.js";
-import { filterClients, type ClientPredicate } from "../resources/predicates.js";
+
+
+
 
 /** the socket ops reachable WITHOUT the delegation token */
 const AUTHFREE = new Set(["daemon:ping", "daemon:auth", "daemon:status"]);
@@ -51,7 +51,7 @@ import { SUSPENDED_TAG } from "../../commands/suspend.js";
 import { soft } from "../soft.js";
 
 interface JournalEntry {
-    sessionID: string;
+    wid: string;
     title: string;
     interruptedAt: number;
     halted: boolean;
@@ -88,7 +88,7 @@ export class Supervisor {
         // the state machine — resolve → dispatch; expiry → re-arm.
         // A dispatch exception is journalled loudly, never swallowed.
         this.notifications.onResolved = (key, item) => {
-            this.dispatchAction(key, item).catch((e) => {
+            this.dispatchAction(key, item).catch((e: unknown) => {
                 console.error(`hlwm daemon: ACTION ERROR (${item} for ${key.sessionID || "engage"}):`, e);
             });
         };
@@ -116,10 +116,10 @@ export class Supervisor {
         this.server = Bun.listen({
             unix: DAEMON_SOCKET,
             socket: {
-                open: (socket) => { socket.data = { buf: "" }; },
-                data: (socket, chunk) => this.onData(socket as any, new TextDecoder().decode(chunk)),
+                open: (socket: any) => { socket.data = { buf: "" }; },
+                data: (socket: any, chunk: Uint8Array) => this.onData(socket, new TextDecoder().decode(chunk)),
                 close: () => {},
-                error: (_s, _e) => {},
+                error: (_s: any, _e: unknown) => {},
             },
         } as any);
         process.on("SIGTERM", () => this.onSignal());
@@ -184,7 +184,7 @@ export class Supervisor {
             }
         }
         this.journal = targets.map((c) => ({
-            sessionID: c.wid, title: c.title(), interruptedAt: Date.now(), halted: false,
+            wid: c.wid, title: c.title(), interruptedAt: Date.now(), halted: false,
         }));
         void (async () => { try { await (await import("../interrupted.js")).saveJournal(this.journal); } catch (e) { soft("the journal mirror", e); } })(); // the crash-safe mirror
 
@@ -223,7 +223,7 @@ export class Supervisor {
             const t = observer();
             if (!t) return;
             t.winid = e.args[1];
-            void t.place(this.registerMonitorAttrsCache).catch((err) =>
+            void t.place(this.registerMonitorAttrsCache).catch((err: unknown) =>
                 console.error("hlwm daemon: observer place failed:", err));
         });
         hooks.subscribe("focus_changed", (e) => {
@@ -238,7 +238,7 @@ export class Supervisor {
             if (!t?.open) return;
             const cols = Number(e.args[1]), rows = Number(e.args[2]);
             if (!Number.isFinite(cols) || !Number.isFinite(rows)) return;
-            void t.grow(this.registerMonitorAttrsCache, cols, rows).catch((err) =>
+            void t.grow(this.registerMonitorAttrsCache, cols, rows).catch((err: unknown) =>
                 console.error("hlwm daemon: observer grow failed:", err));
         });
         hooks.subscribe("hlwmi_observer_gone", () => {
@@ -372,22 +372,22 @@ export class Supervisor {
     private registerConsumers(): void {
         const reply = (socket: any, res: DaemonResponse) => this.reply(socket, res);
 
-        consumer<any, void>("daemon:ping", async ({ socket }) => {
+        consumer<any, void>("daemon:ping", async ({ socket }: { socket: any }) => {
             reply(socket, { ok: true, alive: true, ready: !this.lifting });
         });
-        consumer<any, void>("daemon:auth", async ({ socket, req }) => {
+        consumer<any, void>("daemon:auth", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
             reply(socket, this.authed(req) ? { ok: true, role: req.who ?? "client" } : { ok: false, error: "unauthorized" });
         });
-        consumer<any, void>("daemon:status", async ({ socket }) => {
+        consumer<any, void>("daemon:status", async ({ socket }: { socket: any }) => {
             reply(socket, this.state());
         });
-        consumer<any, void>("daemon:notif-action", async ({ socket, req }) => {
+        consumer<any, void>("daemon:notif-action", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
             // the managed-object path: RESOLVE the pending handle — the
             // dispatch happens via the manager's onResolved callback
             const resolved = this.notifications.resolve(req.sessionID ?? "", req.action ?? "");
             reply(socket, { ok: resolved });
         });
-        consumer<any, void>("daemon:observer-toggle", async ({ socket, req }) => {
+        consumer<any, void>("daemon:observer-toggle", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
             // the Mod-u toggle: open → dismiss (the stdio "exit");
             // none → spawn + hold the handle (the stdio pipe outlives
             // the CLI invocations)
@@ -395,7 +395,7 @@ export class Supervisor {
             if (open?.open) {
                 await open.exit();
                 this.observers.delete("main");
-                reply(socket, { ok: true, state: this.state().state });
+                reply(socket, { ok: true, state: this.state().state as any });
                 return;
             }
             const mon = await this.registerMonitorAttrs();
@@ -405,32 +405,32 @@ export class Supervisor {
                 () => {},
             );
             this.observers.set("main", term);
-            reply(socket, { ok: true, state: this.state().state });
+            reply(socket, { ok: true, state: this.state().state as any });
         });
-        consumer<any, void>("daemon:decrement", async ({ socket }) => {
+        consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
             // FOCUS event: the machine owns the transition (refcount 0
             // = the dynamic unlocked edge)
-            await this.machine.fire("FOCUS", this.opCtx());
+            await this.machine!.fire("FOCUS", this.opCtx());
             reply(socket, this.state());
-            if (this.machine.state === "unlocked") await this.teardown();
+            if (this.machine!.state === "unlocked") await this.teardown();
         });
-        consumer<any, void>("daemon:lift", async ({ socket, req }) => {
+        consumer<any, void>("daemon:lift", async ({ socket, req }: { socket: any; req: DaemonRequest }) => {
             // RESUME / UNSUSPEND events: the machine owns the lift (the
             // recall + the continuation are its declared messages —
             // the fold completes BEFORE the teardown)
-            await this.machine.fire(req.mode === "unsuspend" ? "UNSUSPEND" : "RESUME", this.opCtx());
-            reply(socket, { ok: true, state: this.state().state });
-            if (this.machine.state === "unlocked") await this.teardown();
+            await this.machine!.fire(req.mode === "unsuspend" ? "UNSUSPEND" : "RESUME", this.opCtx());
+            reply(socket, { ok: true, state: this.state().state as any });
+            if (this.machine!.state === "unlocked") await this.teardown();
         });
-        consumer<any, void>("daemon:suspend", async ({ socket }) => {
+        consumer<any, void>("daemon:suspend", async ({ socket }: { socket: any }) => {
             // the SUSPEND event: the fresh suspension on the RUNNING
             // daemon (the observer's keeper daemon engages it — no
             // second daemon, no refusal). A failed startup releases
             // the half-taken lock + cancels (the machine stays
             // unlocked; the error propagates to the caller)
             try {
-                await this.machine.fire("SUSPEND", this.opCtx());
-                reply(socket, { ok: true, state: this.state().state });
+                await this.machine!.fire("SUSPEND", this.opCtx());
+                reply(socket, { ok: true, state: this.state().state as any });
             } catch (e) {
                 await (async () => {
                     const { release } = await import("../lock.js");
@@ -440,11 +440,11 @@ export class Supervisor {
                 throw e;
             }
         });
-        consumer<any, void>("daemon:review", async ({ socket }) => {
+        consumer<any, void>("daemon:review", async ({ socket }: { socket: any }) => {
             // notification sync: re-show every agent-focus notification
             for (const e of this.journal) this.arm({ kind: "session", sessionID: e.wid }, e.title);
             this.arm({ kind: "engage", sessionID: "" }, "");
-            reply(socket, { ok: true, state: this.state().state });
+            reply(socket, { ok: true, state: this.state().state as any });
         });
     }
 

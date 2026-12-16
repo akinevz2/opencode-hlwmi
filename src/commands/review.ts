@@ -38,9 +38,9 @@ export default defineCommand({
         for (const e of journal) {
             spawnNotification({
                 summary: "hlwmi — agent interrupted",
-                body: `${e.title || e.sessionID}\nintervention: the wm is locked to operator priority`,
+                body: `${e.title || e.wid}\nintervention: the wm is locked to operator priority`,
                 items: "bring to foreground\nhalt\n",
-                sessionID: e.sessionID,
+                sessionID: e.wid,
             });
         }
         spawnNotification({

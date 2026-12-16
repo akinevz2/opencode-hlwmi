@@ -53,7 +53,7 @@ export function daemonCall(req: DaemonRequest, timeoutMs = CALL_TIMEOUT_MS): Pro
             conn = Bun.connect({
                 unix: DAEMON_SOCKET,
                 socket: {
-                    data(_s, d) {
+                    data(_s: any, d: Uint8Array) {
                         buf += new TextDecoder().decode(d);
                         const nl = buf.indexOf("\n");
                         if (nl !== -1) {

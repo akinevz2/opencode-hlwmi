@@ -20,7 +20,7 @@ export interface PredicateVerdict {
     keep: boolean;
     why: string;
 }
-export type ClientPredicate = (c: SessionClient) => PredicateVerdict;
+export type ClientPredicate = (c: SessionClient) => PredicateVerdict | Promise<PredicateVerdict>;
 
 /** Remove the CALLER'S OWN window (the currently focused TUI at the
  *  predicate's evaluation — the one the user pointed at). A self
@@ -63,7 +63,7 @@ export async function filterClients(
     for (const c of clients) {
         let keep = true;
         for (const p of predicates) {
-            const v = await p(c);
+            const v = await (p(c) as any);
             console.log(`[filter] ${c.wid} (${c.title()}): ${v.keep ? "KEPT" : "REMOVED"} — ${v.why}`);
             if (!v.keep) { keep = false; break; }
         }

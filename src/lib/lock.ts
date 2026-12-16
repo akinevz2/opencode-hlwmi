@@ -21,6 +21,7 @@ import {
     readAttr,
     readLockPid,
 } from "./wm.js";
+import { soft } from "./soft.js";
 import { ensureRuntimeDir, runtimeFile } from "./runtime.js";
 
 export interface LockState {
@@ -48,14 +49,13 @@ export async function readState(): Promise<LockState> {
     };
 }
 
-export function flock(): Promise<number> {
-    return ensureRuntimeDir().then(
-        () => Bun.$`flock 5 ${runtimeFile("lock.flock")}`.quiet().nothrow().exitCode,
-    );
+export async function flock(): Promise<number> {
+    await ensureRuntimeDir();
+    return (await Bun.$`flock 5 ${runtimeFile("lock.flock")}`.quiet().nothrow()).exitCode;
 }
 
-export function unflock(): Promise<number> {
-    return Bun.$`flock -u 5 ${runtimeFile("lock.flock")}`.quiet().nothrow().exitCode;
+export async function unflock(): Promise<number> {
+    return (await Bun.$`flock -u 5 ${runtimeFile("lock.flock")}`.quiet().nothrow()).exitCode;
 }
 
 /** Run `body` inside the flock (read-modify-write serialization). */
@@ -125,3 +125,9 @@ export async function release(): Promise<void> {
 /** resume --force: unlock regardless of the recorded PID liveness
  *  (a crashed operator process must never leave a permanent lock). */
 export const forceRelease = release;
+
+/** The PAUSE RESOURCE's op aliases (the machine's lock ops): engage =
+ *  acquire; stepDown = decrement (the names the fold's context
+ *  carries). */
+export const engage = acquire;
+export const stepDown = decrement;

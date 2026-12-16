@@ -10,6 +10,7 @@ import { defineCommand } from "@bunli/core";
 import { release } from "../lib/lock.js";
 import { authedCall } from "../lib/daemon/client.js";
 import { ensureDaemonForLift } from "../lib/resources/ensure.js";
+import { soft } from "../lib/soft.js";
 import { killLoops } from "../lib/notify-fallback.js";
 import { loadJournal, clearJournal } from "../lib/interrupted.js";
 import { sendPrompt } from "../lib/opencode-api.js";
@@ -48,12 +49,12 @@ export default defineCommand({
         let resumed = 0;
         for (const entry of journal) {
             if (parkedTitles.has(entry.title.toLowerCase())) {
-                console.log(`  skip ${entry.sessionID} (${entry.title}) — parked on tag '${SUSPENDED_TAG}'`);
+                console.log(`  skip ${entry.wid} (${entry.title}) — parked on tag '${SUSPENDED_TAG}'`);
                 continue;
             }
-            const sent = await sendPrompt(entry.sessionID, "user has approved continuation");
+            const sent = await sendPrompt(entry.wid, "user has approved continuation");
             if (!sent) {
-                soft(`the continuation prompt to ${entry.sessionID} FAILED`, "the api call was rejected");
+                soft(`the continuation prompt to ${entry.wid} FAILED`, "the api call was rejected");
             }
             resumed++;
         }

@@ -12,7 +12,7 @@
 
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
-import { spawnObserver, ManagedTerminal, OBSERVER_CLASS } from "../lib/observer.js";
+import { spawnObserver, ManagedTerminal, OBSERVER_CLASS, readMonitorAttrs } from "../lib/observer.js";
 import { authedCall } from "../lib/daemon/client.js";
 import { ensureDaemon } from "../lib/resources/ensure.js";
 

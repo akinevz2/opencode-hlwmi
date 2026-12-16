@@ -189,6 +189,7 @@ export interface ClientInfo {
     title: string;
     klass: string;
     tag: string;
+    pgid?: number | null;
     urgent: boolean;
     minimized: boolean;
     pid: number | null;
@@ -222,6 +223,7 @@ export async function listClients(): Promise<ClientInfo[]> {
             urgent: get("urgent") === "true",
             minimized: get("minimized") === "true",
             pid: Number(get("pid")) || null,
+            pgid: Number(get("pgid")) || null,
         });
     }
     return clients;

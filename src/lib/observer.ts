@@ -26,7 +26,7 @@
 
 import { recordCall } from "./trace.js";
 import { soft } from "./soft.js";
-import { hc, ensureLockAttr, listClients } from "./wm.js";
+import { hc, hcRaw, ensureLockAttr, listClients, resolveUtility } from "./wm.js";
 import { ensureRuntimeDir, runtimeFile } from "./runtime.js";
 import { getHookStream, emitHook } from "./resources/hooks.js";
 
@@ -121,6 +121,27 @@ exit 0
 
 /** The managed handle: the daemon owns these; the stdio write end is
  *  the control channel (close it = dismiss). */
+/** The geometry: bottom-right of the focused monitor's usable area —
+ *  the herbstutil JSON shape (attributes.geometry as numbers).
+ *  EXCEPTION-FIRST: unresolvable/missing geometry throws. */
+export function geometryFromMonitor(
+    attrs: any,
+    cols: number,
+    rows: number,
+): { w: number; h: number; x: number; y: number } {
+    const geo = attrs?.geometry;
+    if (!geo || typeof geo.width !== "number" || typeof geo.height !== "number") {
+        throw new Error(`monitor geometry shape (got '${JSON.stringify(geo)?.slice(0, 80)}')`);
+    }
+    const padDown = typeof attrs.pad_down === "number" ? attrs.pad_down : 33;
+    const padUp = typeof attrs.pad_up === "number" ? attrs.pad_up : 0;
+    const width = geo.width, height = geo.height;
+    const cellW = 9, cellH = 18;
+    const w = Math.min(width - 40, cols * cellW + 16);
+    const h = Math.min(height - padDown - padUp - 20, rows * cellH + 16);
+    return { w, h, x: width - w - 10, y: height - h - padDown };
+}
+
 export class ManagedTerminal {
     readonly proc: any;
     readonly opts: ObserverOptions;
@@ -144,6 +165,17 @@ export class ManagedTerminal {
 
     get open(): boolean {
         return !this._closed;
+    }
+
+    /** the winid landing (the rule hook's event — the spawn context
+     *  adopts it on the handle's behalf) */
+    adoptWinid(winid: string): void {
+        this.winid = winid;
+        this._winidResolve(winid);
+    }
+
+    adoptWinidFailed(): void {
+        this._winidResolve(null);
     }
 
     send(msg: string): boolean {
@@ -279,11 +311,10 @@ export async function spawnObserver(
                 }
             }
             if (win) {
-                termHandle.winid = win.winid;
+                termHandle.adoptWinid(win.winid);
                 onWinid(win.winid);
-                termHandle._winidResolve(win.winid);
             } else {
-                termHandle._winidResolve(null);
+                termHandle.adoptWinidFailed();
             }
         };
         void resolveWinid();
