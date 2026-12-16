@@ -50,7 +50,9 @@ export default defineCommand({
                 console.log("observer: closed");
                 return;
             }
-            console.log("observer: none open — spawning");
+            const { listClients } = await import("../lib/wm.js");
+            const seen = (await listClients()).map((c) => JSON.stringify(c.klass)).join(", ");
+            console.log(`observer: none open — spawning (class scan: ${seen})`);
         }
 
         const term = await ManagedTerminal.spawn({
