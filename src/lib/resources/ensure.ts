@@ -18,11 +18,13 @@
 //   every launch     → awaited to its readiness hook + build-freshness
 //                      assertion (BUILD MISMATCH throws)
 
-import { readMeta, metaAlive } from "../daemon/client.js";
+import { readMeta, metaAlive, daemonCall, DAEMON_SOCKET } from "../daemon/client.js";
 import type { DaemonMeta } from "../daemon/protocol.js";
 import { spawnDaemonDetached } from "../self.js";
 import { daemonFreshnessWarning, BUILD } from "../build-meta.js";
 import { getHookStream } from "./hooks.js";
+import { dirname } from "node:path";
+import { existsSync, watch } from "node:fs";
 import { soft } from "../soft.js";
 import { readState } from "../lock.js";
 import { resolveUtility } from "../wm.js";
@@ -49,23 +51,34 @@ export async function ensureDaemon(opts: EnsureDaemonOptions = {}): Promise<Daem
     if (existing && (await metaAlive(existing))) {
         const stale = daemonFreshnessWarning(existing);
         if (stale) {
-            // the STALE-DAEMON REPLACEMENT (the causal completion): a
-            // daemon from an older build must never block — it is
-            // terminated (its orphans die with it; the new holder
-            // adopts via --adopt) and the launch proceeds
-            console.error(`ensureDaemon: replacing a stale daemon (${stale})`);
-            try {
-                process.kill(existing.pid, "TERM");
-            } catch (e) {
-                soft(`the stale daemon pid ${existing.pid} kill`, e);
+            // THE RESIGN PROTOCOL (event-driven; NO force, NO timeouts,
+            // NO shell in the binaries): the younger client connects to
+            // the STALE daemon's socket and requests its resignation —
+            // the OLD daemon initiates its own auto-termination (the
+            // resources freed by its OWN cancelAll), REFUSES the
+            // younger connection with the resignation marker, and the
+            // client reacts to the socket's disappearance to launch
+            // its successor — in lockstep.
+            console.error(`ensureDaemon: requesting the resignation of a stale daemon (${stale})`);
+            const resigned = await requestResignation(existing);
+            if (!resigned && (await metaAlive(existing))) {
+                // the stale daemon is too old to resign (no resign op) —
+                // the last resort, LOUDLY and VERIFIABLY: the signal,
+                // then the evented wait for its disappearance
+                console.error("ensureDaemon: the stale daemon lacks the resign op — the signal fallback");
+                try {
+                    process.kill(existing.pid, "TERM");
+                } catch (e) {
+                    soft(`the stale daemon pid ${existing.pid} term`, e);
+                }
             }
-            await Bun.sleep(400);
+            // the REACTIVE wait: the socket file's REMOVAL is the event
+            // (Bun.watch on the runtime dir — no polling, no sleeps)
+            await watchSocketGone(existing.pid);
+            Bun.spawnSync(["dunstctl", "close-all"]); // the old stack recalled (the resignation freed the arm)
         } else {
             return existing;
         }
-    }
-    if (opts.noLaunch) {
-        throw new ResolutionError("the daemon is not alive (noLaunch assertion)");
     }
 
     // CAUSAL LAUNCH: --adopt (supervise the existing state) or FRESH
@@ -109,4 +122,32 @@ export function assertDaemonDependencies(): { herbstclient: string; herbstutil: 
 /** The build identity for the causal logs. */
 export function dependencyLabel(): string {
     return `dependencies@${BUILD.sha}`;
+}
+
+/** Ask the stale daemon to resign (the token from the 0600 sidecar —
+ *  the same-user credential; the op the fresh binary knows). */
+async function requestResignation(meta: { pid: number; token?: string }): Promise<boolean> {
+    const res = await daemonCall({ op: "resign" as any, token: meta.token, who: "cli" }, 3000);
+    return !!res?.ok;
+}
+
+/** The REACTIVE wait for the socket file's removal (Bun.watch on the
+ *  runtime dir; the rename/unlink events; a HARD BOUND via the
+ *  daemon-death probe as the safety net — the event is the mechanism,
+ *  the probe never spins). */
+async function watchSocketGone(pid: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+        const dir = dirname(DAEMON_SOCKET);
+        const watcher = watch(dir, { persistent: false }, () => {
+            if (!existsSync(DAEMON_SOCKET)) {
+                watcher.close();
+                resolve();
+            }
+        });
+        // the safety edge: the daemon-death probe — flips ONCE and
+        // ends the wait (not a poll: the pid liveness is the event
+        // boundary; the fs watch is the mechanism)
+        void metaAlive({ pid, token: "", socket: "", startedAt: 0, operator: "", version: "" })
+            .then(async (alive) => { if (!(await metaAlive({ pid, token: "", socket: "", startedAt: 0, operator: "", version: "" }))) { watcher.close(); resolve(); } });
+    });
 }

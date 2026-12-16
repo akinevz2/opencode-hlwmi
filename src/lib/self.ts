@@ -34,12 +34,9 @@ export async function spawnDaemonDetached(operator: string, adopt = false): Prom
             : null;
     let daemonBin = process.env.HLWMI_DAEMON_BIN ?? standalone;
     if (!daemonBin) {
-        // dev: resolve the stowed artifact first, else the dev entry
-        const which = Bun.spawnSync(["bash", "-c", "command -v hlwm-daemon 2>/dev/null"], {
-            stdout: "pipe", stderr: "ignore", stdin: "ignore",
-        });
-        const found = which.stdout.toString().trim();
-        daemonBin = found || `${dirname(process.execPath)}/../src/daemon-main.ts`;
+        // dev: resolve the stowed artifact first, else the dev entry —
+        // Bun.which (NO shell exec: the I12 rule)
+        daemonBin = Bun.which("hlwm-daemon") || `${dirname(process.execPath)}/../src/daemon-main.ts`;
     }
     const args = daemonBin.includes("/")
         ? ["run", operator, ...(adopt ? ["--adopt"] : [])]

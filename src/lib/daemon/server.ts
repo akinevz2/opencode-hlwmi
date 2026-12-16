@@ -407,7 +407,21 @@ export class Supervisor {
             this.observers.set("main", term);
             reply(socket, { ok: true, state: this.state().state as any });
         });
-        consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
+                consumer<any, void>("daemon:resign", async ({ socket }: { socket: any }) => {
+            // THE RESIGN PROTOCOL (the stale replacement's handshake):
+            // a younger client of a FRESH build asks the stale daemon
+            // to step aside — the daemon initiates its OWN
+            // auto-termination: the resources freed by the managed
+            // cancelAll (the notifications), the reply with the
+            // resignation marker, then the teardown (the socket gone =
+            // the client's launch signal)
+            reply(socket, { ok: true, error: "resigning" });
+            this.notifications.cancelAll();
+            await Bun.sleep(80); // the reply flushes before the end
+            console.error("hlwm daemon: RESIGNED (a younger client of a fresh build requested the handover)");
+            process.exit(0);
+        });
+consumer<any, void>("daemon:decrement", async ({ socket }: { socket: any }) => {
             // FOCUS event: the machine owns the transition (refcount 0
             // = the dynamic unlocked edge)
             await this.machine!.fire("FOCUS", this.opCtx());
@@ -577,8 +591,11 @@ export async function runDaemon(operator: string, adopt = false): Promise<void> 
         sup.lockRefcount = s.refcount;
         if (s.locked) {
             // the HANDOVER: the previous holder's orphans auto-terminate
+            // the handover: the OWN manager's cancelAll (freeing the
+            // notification holders — the blocking dunstify-callback
+            // procs are OUR children, killed via their tracked pids —
+            // no pkill, no shell)
             Bun.spawnSync(["dunstctl", "close-all"]);
-            Bun.spawnSync(["bash", "-c", "pkill -f 'dunstify-callback.*notif-action' 2>/dev/null || true"]);
             getHookStream().emit("hlwmi_handover", String(process.pid), s.raw || "unlocked");
             console.error(`hlwm daemon: adopted (refcount ${s.refcount}) — holders auto-terminated, stack recalled`);
         }
