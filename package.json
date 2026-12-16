@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "hlwm": "./dist/hlwm" },
   "scripts": {
-    "build": "bunli build",
+    "build": "bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map",
     "completions": "bun src/scripts/witness.ts"
   },
   "dependencies": {
