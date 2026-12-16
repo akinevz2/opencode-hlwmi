@@ -46,8 +46,21 @@ export async function ensureDaemon(opts: EnsureDaemonOptions = {}): Promise<Daem
     const existing = await readMeta();
     if (existing && (await metaAlive(existing))) {
         const stale = daemonFreshnessWarning(existing);
-        if (stale) throw new ResolutionError(stale);
-        return existing;
+        if (stale) {
+            // the STALE-DAEMON REPLACEMENT (the causal completion): a
+            // daemon from an older build must never block — it is
+            // terminated (its orphans die with it; the new holder
+            // adopts via --adopt) and the launch proceeds
+            console.error(`ensureDaemon: replacing a stale daemon (${stale})`);
+            try {
+                process.kill(existing.pid, "TERM");
+            } catch (e) {
+                soft(`the stale daemon pid ${existing.pid} kill`, e);
+            }
+            await Bun.sleep(400);
+        } else {
+            return existing;
+        }
     }
     if (opts.noLaunch) {
         throw new ResolutionError("the daemon is not alive (noLaunch assertion)");

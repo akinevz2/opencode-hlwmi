@@ -389,19 +389,6 @@ export class Supervisor {
             this.observers.set("main", term);
             reply(socket, { ok: true, state: this.state().state });
         });
-        consumer<any, void>("daemon:suspend", async ({ socket }) => {
-            // the FRESH suspension on the RUNNING daemon (the observer's
-            // keeper daemon engages it — no second daemon, no refusal)
-            try {
-                await this.runSuspension();
-                reply(socket, { ok: true, state: this.state().state });
-            } catch (e) {
-                const line = `hlwm daemon: suspension startup failed: ${e instanceof Error ? e.message : String(e)}`;
-                console.error(line);
-                dunstWarn(line);
-                reply(socket, { ok: false, error: line });
-            }
-        });
         consumer<any, void>("daemon:decrement", async ({ socket }) => {
             // FOCUS event: the machine owns the transition (refcount 0
             // = the dynamic unlocked edge)

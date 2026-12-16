@@ -23,3 +23,56 @@ Already spotting something suspicious — `daemon:suspend` appears to be registe
 [0m✱ [0mGrep "AUTHFREE|getPauseResource|onceLifted|onceReady|ensureDaemonForLift|machine\.fire|hostPauseMachine|announceRefusal" [90min src · 21 matches[0m
 [0m→ [0mRead src/lib/lock.ts 
 [0m✱ [0mGlob "{scripts,tests}/**/*" [90m6 matches[0m
+> build · glm-5.3-flash
+One discrepancy to resolve: grep reports `AUTHFREE` at server.ts line 42, but my read showed an import there. Let me re-check, and read the gates + tests + CLI verbs.
+[0m→ [0mRead src/lib/daemon/server.ts [90m[offset=40, limit=6][0m
+[0m→ [0mRead scripts/lint-invariants.ts 
+[0m→ [0mRead scripts/witness.ts 
+> build · glm-5.3-flash
+The file appears to have shifted between my two reads (AUTHFREE now interleaved at line 42). Let me re-read the consumer registration section to confirm the duplicate `daemon:suspend` registration is real, and check git state.
+[93m[1m! [0mpermission requested: shell (git -C /home/kine/development/personal/opencode-hlwmi status --short, git -C /home/kine/development/personal/opencode-hlwmi log --oneline -3); auto-rejecting
+[0m✗ [0mgit -C /home/kine/development/personal/opencode-hlwmi status --short && git -C /home/kine/development/personal/opencode-hlwmi log --oneline -3 failed
+[91m[1mError: [0mThis non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.
+[0m→ [0mRead src/lib/daemon/server.ts [90m[limit=110, offset=340][0m
+> build · glm-5.3-flash
+Confirmed — `daemon:suspend` is registered twice in `registerConsumers()` (lines 392 and 420), and `consumer()` throws on duplicates. Now the CLI verbs, tests, Makefile wiring, and `soft.ts`:
+[0m→ [0mRead src/commands/suspend.ts 
+[0m→ [0mRead Makefile 
+[0m→ [0mRead src/commands/resume.ts 
+[0m→ [0mRead src/commands/focus.ts 
+> build · glm-5.3-flash
+Key findings are stacking up. Let me verify the remaining surfaces: `unsuspend.ts`, journal cleanup (`interrupted.ts`), `soft.ts`, `notify-manager.cancelAll`, the disarm escape hatches, the dangling `PauseMachineHost` type import, and the two test files.
+[0m→ [0mRead src/lib/soft.ts 
+[0m→ [0mRead src/lib/interrupted.ts 
+[0m→ [0mRead src/commands/unsuspend.ts 
+[0m✱ [0mGrep "PauseMachineHost|PauseContext|clearJournal|cancelAll|killLoops|remove.*SUSPENDED_TAG|mirrorJournal" [90min src · 23 matches[0m
+> build · glm-5.3-flash
+[0m→ [0mRead package.json 
+[0m→ [0mRead src/lib/notify-manager.ts 
+[0m→ [0mRead src/lib/daemon/disarm.ts 
+> build · glm-5.3-flash
+`cancelAll` does include the `dunstctl close-all` guard (R1's fix), but I need to verify it's actually wired into the FOCUS dynamic edge. Let me try running the tests and a quick repro of the duplicate-registration crash:
+[93m[1m! [0mpermission requested: shell (bun test 2>&1, tail -20); auto-rejecting
+[0m✗ [0mbun test 2>&1 | tail -20 failed
+[91m[1mError: [0mThis non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.
+> build · glm-5.3-flash
+Shell access is blocked in this run, so the review stands on code reading — which is sufficient here. Let me check the tests and the §2 enforcement gate to round out coverage assessment:
+[0m→ [0mRead tests/lock.test.ts 
+[0m→ [0mRead tests/sessions.test.ts 
+[0m→ [0mRead src/lib/guard.ts 
+> build · glm-5.3-flash
+Full picture is nearly complete. A few final coverage greps:
+[0m✱ [0mGrep "hlwmi_state|hlwmi_paused|hlwmi_lifted|hlwmi_handover|hlwmi_daemon_ready|hlwmi_observer" [90min src · 22 matches[0m
+[0m✱ [0mGrep "remove.*suspended|"remove", SUSPENDED|SUSPENDED_TAG\)|ctx\.lock\.engage|\.ensure" [90min src · 8 matches[0m
+[0m✱ [0mGrep "pause-machine|PauseMachine|pause\.test|machine\.test" [90min . · 0 matches[0m
+> build · glm-5.3-flash
+One last check — `hcRaw` failure semantics (it's inside `cancelAll`, which is inside the lift fold):
+[0m✱ [0mGrep "export async function hcRaw|export function resolveUtility|export async function hc\(|export function parseLock|throw|return null" [90min src/lib/wm.ts · 10 matches[0m
+> build · glm-5.3-flash
+[0m→ [0mRead src/lib/wm.ts [90m[limit=75, offset=100][0m
+> build · glm-5.3-flash
+One adjacent check worth confirming — the notification callback must carry the token or every `notif-action` would be rejected:
+[0m✱ [0mGrep "token|notif-action|readMeta|dunstify|spawnNotification" [90min src/lib/notify.ts · 12 matches[0m
+> build · glm-5.3-flash
+[0m✱ [0mGrep "withFact|replaceConsumer|registeredNames|foldOps|opMonoid" [90min src · 7 matches[0m
+> build · glm-5.3-flash
