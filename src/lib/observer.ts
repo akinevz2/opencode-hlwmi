@@ -156,16 +156,14 @@ export class ManagedTerminal {
         }
 
         // 5) identify + place (floating: bottom-right of the usable area)
-
+        //    — patient: the first alacritty launch can take seconds
         if (!opts.tiling) {
-            // wait for the window, then place it
-            for (let i = 0; i < 20; i++) {
-                await Bun.sleep(150);
+            for (let i = 0; i < 40; i++) {
+                await Bun.sleep(250);
                 const win = await findOwnWindow(klass);
                 if (win) {
                     await placeBottomRight(win, cols, rows);
                     if (opts.distracting) await hc("jumpto", win);
-                    else await hc("attr", `clients.${win}.urgent`, "false").catch(() => {});
                     break;
                 }
             }
@@ -264,19 +262,31 @@ export async function findOwnWindow(klass: string): Promise<string | null> {
 
 /** Bottom-right of the focused monitor's USABLE area (the polybar pad
  *  reserved) — the dclock geometry rule, via herbstutil's geometry.
- *  EXCEPTION-FIRST: an unresolvable herbstutil or an unreadable
- *  monitor geometry THROWS — a default geometry would silently place
- *  the observer wrong. */
+ *  EXCEPTION-FIRST: an unresolvable herbstutil, an unreadable
+ *  geometry, or a malformed shape THROWS — a default would silently
+ *  place the observer wrong.
+ *
+ *  The herbstutil JSON shape (verified live):
+ *    attributes.geometry = {x,y,width,height}  (numbers)
+ *    attributes.pad_down/pad_up               (numbers) */
 export async function placeBottomRight(winid: string, cols: number, rows: number): Promise<void> {
     const herbstutil = resolveUtility("herbstutil");
     if (!herbstutil) throw new ResolutionError("the herbstutil binary (needed for the monitor geometry)");
     const mon = await hcRaw(herbstutil, ["attr", "monitors.focus."]);
     if (!mon?.ok) throw new ResolutionError("the monitor geometry read (herbstutil attr monitors.focus.)");
-    const m = String(mon.stdout).match(/geometry\s*=\s*(\d+)x(\d+)\+(\d+)\+(\d+)/)
-        ?? String(mon.stdout).match(/"(?:\w*geometry)\w*":\s*"(\d+)x(\d+)\+(\d+)\+(\d+)"/);
-    if (!m) throw new ResolutionError(`the monitor geometry shape (got '${mon.stdout.slice(0, 80)}')`);
-    const padDown = POLYBAR_PAD_DOWN;
-    const width = Number(m[1]), height = Number(m[2]), padUp = Number(m[4]);
+    let attrs: any;
+    try {
+        attrs = JSON.parse(mon.stdout)?.attributes;
+    } catch (e) {
+        throw new ResolutionError(`the monitor geometry parse: ${e instanceof Error ? e.message : e}`);
+    }
+    const geo = attrs?.geometry;
+    if (!geo || typeof geo.width !== "number" || typeof geo.height !== "number") {
+        throw new ResolutionError(`the monitor geometry shape (got '${JSON.stringify(geo)?.slice(0, 80)}')`);
+    }
+    const padDown = typeof attrs.pad_down === "number" ? attrs.pad_down : POLYBAR_PAD_DOWN;
+    const padUp = typeof attrs.pad_up === "number" ? attrs.pad_up : 0;
+    const width = geo.width, height = geo.height;
     const cellW = 9, cellH = 18;
     const w = Math.min(width - 40, cols * cellW + 16);
     const h = Math.min(height - padDown - padUp - 20, rows * cellH + 16);

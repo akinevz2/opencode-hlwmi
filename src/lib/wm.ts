@@ -202,7 +202,11 @@ export async function listClients(): Promise<ClientInfo[]> {
         const get = (name: string): string => {
             const line = a.stdout.split("\n").find((l) => new RegExp(`\\b${name}\\s*=`).test(l));
             if (!line) return "";
-            return line.split("=").slice(1).join("=").trim();
+            // hlwm quotes string attr values ("…") — strip them (a
+            // quoted klass never equals the bare class name: the
+            // observer's findOwnWindow missed every match)
+            const value = line.split("=").slice(1).join("=").trim();
+            return value.replace(/^"(.*)"$/, "$1");
         };
         clients.push({
             winid,
