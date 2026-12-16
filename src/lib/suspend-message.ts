@@ -29,7 +29,6 @@ export const GUARD_EXEMPT = new Set([
     "help",
     "--help",
     "--version",
-    // hidden internals — the daemon + the reentrant notification callbacks
-    "_daemon",
-    "_notif-action",
+    // hidden internals — the daemon + the reentrant notification
+    // callbacks are a SEPARATE binary (hlwm-daemon), never on this surface
 ]);

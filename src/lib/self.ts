@@ -17,18 +17,33 @@ export function selfCommand(extraArgs: string[]): { file: string; args: string[]
     return { file: "hlwm", args: extraArgs };
 }
 
-/** Spawn `hlwm ...` detached (fire and forget, never wedges the caller).
- *  The child is marked HLWMI_INNER=1 — the recursion guard in the
- *  gateway cuts any attempt to come back through the wrap path. */
-export function spawnSelfDetached(extraArgs: string[]): boolean {
-    const { file, args } = selfCommand(extraArgs);
-    recordCall(file, args);
+/** Spawn the daemon binary detached (suspend's implicit spawn). The
+ *  daemon is a SEPARATE artifact (dist/hlwm-daemon, stowed next to
+ *  hlwm) — never a verb on the gateway's surface. Resolution:
+ *  HLWMI_DAEMON_BIN override → dirname(execPath)/hlwm-daemon (the
+ *  standalone layout: both artifacts stow side by side) → the dev
+ *  entry via bun. Plain Bun.spawn (stdio → /dev/null, unref) — the
+ *  standalone artifact survives its parent's exit. */
+export function spawnDaemonDetached(operator: string): boolean {
+    const standalone =
+        process.argv[0] === process.execPath
+            ? require("node:path").dirname(process.execPath) + "/hlwm-daemon"
+            : null;
+    const daemonBin = process.env.HLWMI_DAEMON_BIN ?? standalone;
+    let cmd: string[];
+    if (daemonBin) {
+        cmd = [daemonBin, "run", operator];
+    } else {
+        // dev: the entry runs under bun
+        const script = new URL("../src/daemon-main.ts", import.meta.url).pathname;
+        cmd = [process.execPath, script, "run", operator];
+    }
+    recordCall(cmd[0], cmd.slice(1));
     try {
-        const proc = Bun.spawn([file, ...args], {
+        const proc = Bun.spawn(cmd, {
+            stdin: "ignore",
             stdout: "ignore",
             stderr: "ignore",
-            stdin: "ignore",
-            env: { ...process.env, HLWMI_INNER: "1" },
         });
         if (proc.pid <= 0) return false;
         proc.unref?.();

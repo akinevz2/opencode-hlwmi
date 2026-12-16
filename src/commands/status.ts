@@ -12,6 +12,7 @@ import { listClients } from "../lib/wm.js";
 import { loadJournal } from "../lib/interrupted.js";
 import { scanSessions, ordered } from "../lib/probe.js";
 import { authedCall, readMeta, metaAlive } from "../lib/daemon/client.js";
+import { daemonFreshnessWarning } from "../lib/build-meta.js";
 import { SUSPENDED_TAG } from "./suspend.js";
 
 export default defineCommand({
@@ -40,6 +41,11 @@ export default defineCommand({
                 }
                 console.log(`lock: HELD (daemon supervising, pid ${meta.pid})`);
                 console.log(`owner: ${s.owner}  refcount: ${s.refcount}`);
+                const stale = daemonFreshnessWarning(meta);
+                if (stale) console.error(stale);
+                if (meta.build) {
+                    console.log(`daemon build: ${meta.build.version} (${meta.build.sha} @ ${meta.build.builtAt})`);
+                }
                 if (s.interrupted.length) {
                     console.log("interrupted sessions:");
                     for (const e of s.interrupted) {

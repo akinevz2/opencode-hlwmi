@@ -62,4 +62,7 @@ export interface DaemonMeta {
     startedAt: number;
     operator: string;
     version: string;
+    /** the daemon binary's build provenance — the CLI compares its own
+     *  BUILD against this at invocation (a stale daemon is refused). */
+    build?: { version: string; sha: string; builtAt: string };
 }

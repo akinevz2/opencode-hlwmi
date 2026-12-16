@@ -28,7 +28,8 @@ import { DAEMON_META, DAEMON_SOCKET } from "./protocol.js";
 import { readMeta, metaAlive, probeSocket } from "./client.js";
 import { ensureRuntimeDir } from "../runtime.js";
 import { acquire, decrement, release, readState } from "../lock.js";
-import { hc, ensureLockAttr, listClients } from "../wm.js";
+import { hc, ensureLockAttr, listClients, matchWindowForTitle } from "../wm.js";
+import { BUILD } from "../build-meta.js";
 import { ordered, scanSessions } from "../probe.js";
 import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js";
 import {
@@ -109,6 +110,7 @@ export class Supervisor {
             startedAt: this.startedAt,
             operator: this.operator,
             version: DAEMON_VERSION,
+            build: { ...BUILD },
         };
         await Bun.write(DAEMON_META, JSON.stringify(meta, null, 2) + "\n");
         try {
@@ -116,13 +118,29 @@ export class Supervisor {
         } catch { /* fail-soft */ }
     }
 
-    /** The startup sequence: lock, tag, interrupt, journal, notifications. */
+    /** The startup sequence: lock, tag, interrupt, journal, notifications.
+     *
+     *  WINDOW-TIED TRACKING (2026-12-16 review): a session is tracked
+     *  ONLY when it is really tied to an existing terminal window —
+     *  matched by the hlwm client title ("OC | <session title>").
+     *  Sessions with NO window (headless `opencode run` agents,
+     *  subagents, finished-but-idle sessions) are SKIPPED ENTIRELY:
+     *  not interrupted, not messaged, not notified — there is no
+     *  terminal to bring to the foreground and the operator cannot
+     *  see them; the suspension does not own them. */
     async runSuspension(): Promise<void> {
         await ensureLockAttr();
         await acquire(this.operator);
         await hc("add", SUSPENDED_TAG).catch(() => {});
 
-        const targets = ordered((await scanSessions()).filter((s) => s.running));
+        const clients = await listClients();
+        const running = ordered((await scanSessions()).filter((s) => s.running));
+        const targets = running.filter((s) => matchWindowForTitle(clients, s.title) !== null);
+        const skipped = running.filter((s) => matchWindowForTitle(clients, s.title) === null);
+        for (const s of skipped) {
+            console.error(`hlwm daemon: skipping session ${s.id} (${s.title}) — no terminal window on any tag`);
+        }
+
         for (const s of targets) {
             await interruptSession(s.id);
             await sendSynthetic(s.id, "hlwm api interface was just paused by the user to perform intervention");
@@ -131,8 +149,9 @@ export class Supervisor {
             sessionID: s.id, title: s.title, interruptedAt: Date.now(), halted: false,
         }));
 
-        // IN ORDER, one persistent notification per session, then the
-        // engage notification — the state machine is THIS process
+        // IN ORDER, one persistent notification per WINDOW-BACKED
+        // session, then the engage notification — the state machine is
+        // THIS process
         for (const s of targets) this.arm({ kind: "session", sessionID: s.id }, s.title);
         this.arm({ kind: "engage", sessionID: "" }, "");
     }
@@ -400,6 +419,7 @@ export async function runDaemon(operator: string): Promise<void> {
         process.exit(0);
     }
     await sup.writeMeta();
+    console.error(`hlwm-daemon ${BUILD.version} (${BUILD.sha} @ ${BUILD.builtAt})`);
     try {
         await sup.runSuspension();
     } catch (e) {

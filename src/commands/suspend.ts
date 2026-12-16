@@ -20,9 +20,10 @@ import { OPERATOR_CONFIG } from "../lib/config.js";
 import { readState } from "../lib/lock.js";
 import { hc, ensureLockAttr } from "../lib/wm.js";
 import { ensureRuntimeDir } from "../lib/runtime.js";
-import { spawnSelfDetached } from "../lib/self.js";
-import { probeSocket, readMeta, metaAlive, DAEMON_SOCKET } from "../lib/daemon/client.js";
+import { spawnDaemonDetached } from "../lib/self.js";
+import { probeSocket, readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
 import { dunstWarn } from "../lib/daemon/server.js";
+import { daemonFreshnessWarning } from "../lib/build-meta.js";
 
 export const SUSPENDED_TAG = "suspended";
 
@@ -82,9 +83,10 @@ export default defineCommand({
 
         await ensureLockAttr();
 
-        // spawn the daemon implicitly — it binds the socket, takes the
-        // lock, tags, interrupts, journals, and arms the notifications
-        const ok = spawnSelfDetached(["_daemon", process.env.USER ?? "unknown"]);
+        // spawn the daemon implicitly — a SEPARATE binary (hlwm-daemon),
+        // never a verb on the gateway's surface; it binds the socket,
+        // takes the lock, tags, interrupts, journals, arms notifications
+        const ok = spawnDaemonDetached(process.env.USER ?? "unknown");
         if (!ok) {
             const line = "hlwmi: failed to spawn the suspension daemon";
             console.error(line);
@@ -92,14 +94,26 @@ export default defineCommand({
             process.exit(5);
         }
 
-        // wait for the handshake (the socket answering ping)
-        const deadline = Date.now() + 8000;
+        // IMMEDIATE feedback (the silent-8s lesson: the keybind felt dead)
+        console.log("hlwmi: suspension starting — daemon spawned, waiting for its handshake…");
+
+        // wait for the handshake (the socket answering ping) + the
+        // BUILD-MISMATCH assertion: a daemon built from an earlier
+        // commit never supervises a suspension of this binary
+        console.log("hlwmi: waiting for the daemon handshake…");
+        const deadline = Date.now() + 15000;
         while (Date.now() < deadline) {
             const res = await probeSocket(1500);
             if (res?.alive) {
                 const meta = await readMeta();
+                const stale = daemonFreshnessWarning(meta);
+                if (stale) {
+                    console.error(stale);
+                    dunstWarn(stale);
+                    process.exit(6);
+                }
                 console.log(
-                    `hlwmi suspended — daemon supervising (pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET})`,
+                    `hlwmi suspended — daemon supervising (pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET}, build ${meta?.build?.sha ?? "unknown"})`,
                 );
                 return;
             }

@@ -90,7 +90,8 @@ for (const dir of SRC_DIRS) {
 
             // I3 — a selfCommand-driven spawn must carry the HLWMI_INNER env
             if (/selfCommand\(/.test(window) && /Bun\.spawn(Sync)?\(/.test(window)) {
-                if (!window.includes("HLWMI_INNER")) {
+                const wide = lines.slice(i, Math.min(i + 14, lines.length)).join("\n");
+                if (!wide.includes("HLWMI_INNER")) {
                     failures.push(
                         `${rel}:${i + 1}: I3 — a selfCommand spawn must set env HLWMI_INNER=1 (the recursion guard's marker)`,
                     );
@@ -116,6 +117,46 @@ for (const dir of SRC_DIRS) {
     }
     if (!shim.includes("hlwmi_agentic")) {
         failures.push("shim (generated): I4 — the agentic detection must be present");
+    }
+}
+
+// I6 — the BUILD PROVENANCE (both binaries share one source of truth):
+// the generated build-id.json must exist; BOTH entry files must import
+// build-meta (the package.json version + build id baked in); the
+// daemon's writeMeta must record the build; the gateway must assert
+// daemonFreshnessWarning at the daemon touchpoints.
+{
+    const buildIdPath = path.join(ROOT, "src/generated/build-id.json");
+    try {
+        const buildId = JSON.parse(readFileSync(buildIdPath, "utf8"));
+        if (!buildId.sha || buildId.sha === "unknown") {
+            // tolerated pre-build; a real build rewrites it
+            console.error("invariant lint: build-id.json not yet generated (run a build)");
+        }
+    } catch {
+        failures.push("src/generated/build-id.json: I6 — MISSING (run the build; scripts/build-meta.ts writes it)");
+    }
+
+    const entries = [
+        ["src/index.ts", "the gateway"],
+        ["src/daemon-main.ts", "the daemon binary"],
+    ] as const;
+    for (const [entry, what] of entries) {
+        const text = readFileSync(path.join(ROOT, entry), "utf8");
+        if (!text.includes("build-meta")) {
+            failures.push(`${entry}: I6 — ${what} must import lib/build-meta (the shared version provenance)`);
+        }
+    }
+    const server = readFileSync(path.join(ROOT, "src/lib/daemon/server.ts"), "utf8");
+    if (!server.includes("build: { ...BUILD }")) {
+        failures.push("src/lib/daemon/server.ts: I6 — writeMeta must record the daemon's build (build: { ...BUILD })");
+    }
+    const touchpoints = ["src/commands/suspend.ts", "src/commands/resume.ts", "src/commands/unsuspend.ts", "src/commands/focus.ts"];
+    for (const t of touchpoints) {
+        const text = readFileSync(path.join(ROOT, t), "utf8");
+        if (!text.includes("daemonFreshnessWarning")) {
+            failures.push(`${t}: I6 — the daemon touchpoint must assert daemonFreshnessWarning (stale-daemon detection)`);
+        }
     }
 }
 

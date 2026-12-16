@@ -14,6 +14,7 @@ import { z } from "zod";
 import { release } from "../lib/lock.js";
 import { readLockPid, pidAlive } from "../lib/wm.js";
 import { authedCall, readMeta, metaAlive } from "../lib/daemon/client.js";
+import { daemonFreshnessWarning } from "../lib/build-meta.js";
 import { killLoops } from "../lib/notify-fallback.js";
 import { clearJournal } from "../lib/interrupted.js";
 
@@ -35,13 +36,20 @@ export default defineCommand({
             process.exit(5);
         }
 
-        // the daemon-first lift signal
+        // the daemon-first lift signal — with the BUILD-MISMATCH assertion
         const meta = await readMeta();
         if (meta && (await metaAlive(meta))) {
+            const stale = daemonFreshnessWarning(meta);
+            if (stale) {
+                // a stale daemon must never supervise: fall through to
+                // the direct path, which lifts the lock safely
+                console.error(stale);
+            } else {
             const res = await authedCall({ op: "lift", mode: flags.force ? "force" : "resume", who: "cli" });
             if (res?.ok) {
                 console.log("hlwmi resumed (daemon lifted the suspension; sessions not messaged)");
                 return;
+            }
             }
         }
 

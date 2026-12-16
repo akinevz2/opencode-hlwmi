@@ -7,7 +7,7 @@
     "hlwm": "./dist/hlwm"
   },
   "scripts": {
-    "build": "bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map",
+    "build": "bun scripts/build-meta.ts && bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map; bun build --compile src/daemon-main.ts --outfile dist/hlwm-daemon",
     "completions": "bun src/scripts/witness.ts"
   },
   "dependencies": {

@@ -15,8 +15,7 @@ import { name, version, description } from "../package.json" with { type: "json"
 import { isAllowedUtility, allowedNames } from "./lib/config.js";
 import { guardSuspended, isExempt } from "./lib/guard.js";
 import { resolveUtility } from "./lib/wm.js";
-import { runDaemon } from "./lib/daemon/server.js";
-import { notifActionHandler } from "./commands/notif-action.js";
+import { buildLabel } from "./lib/build-meta.js";
 import { ALLOWED_API } from "./lib/config.js";
 
 const OPERATOR_COMMANDS = [
@@ -31,18 +30,6 @@ const OPERATOR_COMMANDS = [
 
 const argv = process.argv.slice(2);
 const verb = argv[0];
-
-// ---- hidden internals ---------------------------------------------------
-// the suspension daemon (spawned implicitly by suspend)
-if (verb === "_daemon") {
-    await runDaemon(argv[1] ?? "unknown");
-    process.exit(0);
-}
-// the ONE-SHOT reentrant notification callback
-if (verb === "_notif-action") {
-    await notifActionHandler(argv[1] ?? "", argv[2] ?? "");
-    process.exit(0);
-}
 
 // ---- the operator verbs + complete: bunli handles them ------------------
 if (verb !== undefined && OPERATOR_COMMANDS.includes(verb)) {
@@ -68,7 +55,7 @@ const argvText = process.argv.slice(2).join(" ");
 
 // --version / -v (before the gateway policy)
 if (verb === "--version" || verb === "-v") {
-    console.log(`hlwm ${version}`);
+    console.log(buildLabel());
     process.exit(0);
 }
 

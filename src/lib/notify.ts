@@ -19,7 +19,6 @@
 
 import { runtimeFile } from "./runtime.js";
 import { recordCall } from "./trace.js";
-import { selfCommand } from "./self.js";
 import { matchWindowForTitle, listClients, hc } from "./wm.js";
 
 const DUNSTIFY_CALLBACK = process.env.HLWMI_DUNSTIFY_CALLBACK ?? `${process.env.HOME}/.local/bin/dunstify-callback`;
@@ -44,10 +43,22 @@ export function shellQuote(s: string): string {
 
 /** Build the reentrant one-shot callback command (a string — the
  *  dunstify-callback machinery runs it under bash -c with the
- *  selected item appended as $1). */
+ *  selected item appended as $1). The callback is the DAEMON BINARY's
+ *  notif-action form — never a verb on the gateway surface. */
 export function reentrantCallback(sessionID: string): string {
-    const { file, args } = selfCommand(["_notif-action", sessionID]);
-    return [file, ...args].map(shellQuote).join(" ");
+    return [daemonBinary(), "notif-action", sessionID].map(shellQuote).join(" ");
+}
+
+/** The daemon binary: next to the running artifact (the standalone
+ *  layout — both stow artifacts sit side by side), else the dev entry
+ *  under bun ("bun <repo>/src/daemon-main.ts"). */
+export function daemonBinary(): string {
+    if (process.env.HLWMI_DAEMON_BIN) return process.env.HLWMI_DAEMON_BIN;
+    if (process.argv[0] === process.execPath) {
+        return `${process.execPath.slice(0, process.execPath.lastIndexOf("/"))}/hlwm-daemon`;
+    }
+    // dev: the shim scripts may run under plain bun — the dev entry
+    return `${process.execPath} ${import.meta.dir}/../daemon-main.ts`;
 }
 
 /** Spawn ONE notification (the daemon's re-arm primitive). Returns

@@ -9,6 +9,7 @@ import { defineCommand } from "@bunli/core";
 
 import { decrement } from "../lib/lock.js";
 import { authedCall, readMeta, metaAlive } from "../lib/daemon/client.js";
+import { daemonFreshnessWarning } from "../lib/build-meta.js";
 
 export default defineCommand({
     name: "focus" as never,
@@ -16,6 +17,10 @@ export default defineCommand({
     handler: async () => {
         const meta = await readMeta();
         if (meta && (await metaAlive(meta))) {
+            const stale = daemonFreshnessWarning(meta);
+            if (stale) {
+                console.error(stale);
+            } else {
             const res = await authedCall({ op: "decrement", who: "cli" });
             if (res?.ok) {
                 const refcount = res.state?.refcount ?? 0;
@@ -25,6 +30,7 @@ export default defineCommand({
                     console.log(`wm lock decremented — refcount ${refcount} (agents stay frozen)`);
                 }
                 return;
+            }
             }
         }
 
