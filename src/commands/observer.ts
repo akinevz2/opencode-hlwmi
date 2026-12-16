@@ -12,7 +12,7 @@
 
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
-import { spawnObserver, OBSERVER_CLASS } from "../lib/observer.js";
+import { spawnObserver, ManagedTerminal, OBSERVER_CLASS } from "../lib/observer.js";
 import { readMeta, metaAlive, authedCall } from "../lib/daemon/client.js";
 
 export default defineCommand({
