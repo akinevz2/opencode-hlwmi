@@ -84,9 +84,9 @@ export default defineCommand({
         await ensureLockAttr();
 
         // spawn the daemon implicitly — a SEPARATE binary (hlwm-daemon),
-        // never a verb on the gateway's surface; it binds the socket,
-        // takes the lock, tags, interrupts, journals, arms notifications
-        const ok = spawnDaemonDetached(process.env.USER ?? "unknown");
+        // detached VIA HERBSTCLIENT SPAWN (the house machinery); it binds
+        // the socket, takes the lock, tags, interrupts, journals, arms
+        const ok = await spawnDaemonDetached(process.env.USER ?? "unknown");
         if (!ok) {
             const line = "hlwmi: failed to spawn the suspension daemon";
             console.error(line);

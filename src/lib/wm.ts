@@ -219,12 +219,16 @@ export async function listClients(): Promise<ClientInfo[]> {
 /** The opencode client windows: hlwm titles them "OC | <session title>". */
 export const OPENCODE_TITLE_PREFIX = "OC | ";
 
-/** Best-effort window match for a session title. */
-export function matchWindowForTitle(clients: ClientInfo[], sessionTitle: string): ClientInfo | null {
-    const needle = sessionTitle.slice(0, 24).toLowerCase();
-    return (
-        clients.find((c) => c.title.toLowerCase().includes(needle)) ??
-        clients.find((c) => c.title.startsWith(OPENCODE_TITLE_PREFIX)) ??
-        null
-    );
+/** Best-effort window match for a session title (title may be
+ *  undefined — the API omits it for some sessions; fall back to a
+ *  prefix match on the "OC | " window-title marker). */
+export function matchWindowForTitle(clients: ClientInfo[], sessionTitle: string | undefined): ClientInfo | null {
+    const title = typeof sessionTitle === "string" ? sessionTitle : "";
+    if (title) {
+        const needle = title.slice(0, 24).toLowerCase();
+        const exact = clients.find((c) => c.title.toLowerCase().includes(needle));
+        if (exact) return exact;
+    }
+    // untitled session: any opencode-marked client (the "OC | " prefix)
+    return clients.find((c) => c.title.startsWith(OPENCODE_TITLE_PREFIX)) ?? null;
 }

@@ -1,5 +1,46 @@
 # hlwmi — operator-priority API gateway for herbstluftwm
 
+**Purpose.** Agents working through OpenCode can and do drive the
+window manager. `hlwm` is the single sanctioned doorway: every
+agentic herbstluftwm call is journaled, refusal-safe, and — most
+importantly — **pausable**. The operator (the human at the keyboard)
+always wins: one keybind suspends ALL agent interaction with the WM
+intelligibly, hands the desktop back, and puts a persistent,
+actionable notification on every interrupted session. The agents see
+a precise refusal sentence (never a hang, never a silent failure),
+retry safely when the suspension lifts, and resume exactly where they
+stopped when the operator approves continuation.
+
+**The daily loop (four keybinds):**
+
+| key | effect | what you'll see |
+|-----|--------|-----------------|
+| `$Mod-o` (unlocked) | **suspend** — the daemon interrupts every running, *window-backed* OpenCode session (one that really has a terminal on some tag — headless `opencode run` agents are left alone), messages each one through the API, and arms ONE persistent notification per session + a "hlwm suspend engaged" notice | one notification per interrupted session ("bring to foreground" / "halt" actions) + the engage notice; agents hitting the WM get the §2 refusal; client windows flagged urgent |
+| `$Mod-o` (locked) | **review** — minimize all dunst traffic, re-show every agent notification; no resume, no re-lock | the notification stack again, freshly armed |
+| `$Mod-n` | **focus** — ONE refcount step back to the operator (the live WM is yours; agents stay frozen); at refcount 0 the daemon lifts the suspension entirely | — |
+| `$Mod-u` | **unsuspend** — release the lock AND message every interrupted session "user has approved continuation" — the agents continue WITHOUT any further interaction from you | sessions proceed on their own |
+
+Plus `$Mod-i` — the pre-existing peek-last-notification (moved off
+`$Mod-n`). Sessions you park on the `suspended` tag are skipped by
+`unsuspend` (they stay parked — §5 hygiene).
+
+**What the notifications do.** Each agent notification is persistent
+(it re-arms on expiry until the suspension ends) with two actions:
+*bring to foreground* → `herbstclient jumpto` that agent's window;
+*halt* → the session stays interrupted with NO auto-continue until
+you submit a follow-up. The engage notice's action re-runs `review`.
+
+**Expected notification count:** exactly *(window-backed running
+sessions + 1 engage)* — no per-idle-session spam.
+
+**While suspended,** every non-exempt `hlwm <anything>` exits nonzero
+and prints the exact refusal sentence (see §2 of SPEC.md) — agents are
+encouraged to pause and retry after `unsuspend`. `hlwm status` is the
+truth serum: lock, refcount, owner, interrupted sessions, armed
+notifications, and a stale-daemon BUILD MISMATCH warning if the
+daemon ever runs older machinery than the CLI.
+
+
 A bunli-built CLI (`hlwm`) that is the ONLY sanctioned channel through
 which agents call herbstluftwm tooling, and that carries the operator
 suspend/resume lock so the human can always take the WM back.
