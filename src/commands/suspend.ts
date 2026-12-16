@@ -21,7 +21,7 @@ import { hc, ensureLockAttr } from "../lib/wm.js";
 import { readState } from "../lib/lock.js";
 import { ensureRuntimeDir } from "../lib/runtime.js";
 import { ensureDaemon } from "../lib/resources/ensure.js";
-import { readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
+import { readMeta, authedCall, DAEMON_SOCKET } from "../lib/daemon/client.js";
 import { dunstWarn } from "../lib/daemon/server.js";
 import { daemonFreshnessWarning } from "../lib/build-meta.js";
 import { soft } from "../lib/soft.js";
