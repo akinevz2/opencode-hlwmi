@@ -26,7 +26,7 @@
 
 import { recordCall } from "./trace.js";
 import { soft } from "./soft.js";
-import { hc, ensureLockAttr } from "./wm.js";
+import { hc, ensureLockAttr, listClients } from "./wm.js";
 import { ensureRuntimeDir, runtimeFile } from "./runtime.js";
 import { getHookStream, emitHook } from "./resources/hooks.js";
 
@@ -206,6 +206,17 @@ export class ManagedTerminal {
             soft("observer stdin end (already gone)", e);
         }
         this._closed = true;
+    }
+
+    /** the class-level close (the standalone fallback's toggle half):
+     *  there is no daemon handle — the window is found by class and
+     *  closed; returns whether one was found. */
+    static async closeByClass(klass: string): Promise<boolean> {
+        const clients = await listClients();
+        const win = clients.find((c) => c.klass === klass);
+        if (!win) return false;
+        await hc("close", win.winid);
+        return true;
     }
 }
 
