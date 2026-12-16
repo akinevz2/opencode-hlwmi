@@ -222,6 +222,29 @@ for (const dir of SRC_DIRS) {
     }
 }
 
+// I9 — NO DUPLICATE CONSUMER REGISTRATIONS: a duplicate name crashed
+// the daemon at startup (the duplicate guard threw inside
+// registerConsumers). The registry is process-global — the lint scans
+// every consumer("ns:action" registration across the tree and fails
+// on any repeated literal.
+{
+    const seen = new Map<string, string>();
+    for (const file of [...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "scripts"))]) {
+        const rel = path.relative(ROOT, file);
+        const text = readFileSync(file, "utf8");
+        // comment lines stripped (the doc examples name consumers too)
+        const stripped = text.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+        for (const m of stripped.matchAll(/consumer(?:[<\w,\s>]*?)?\(\s*"([\w:-]+)"/g)) {
+            const name = m[1];
+            if (seen.has(name)) {
+                failures.push(`${rel}:${stripped.slice(0, m.index).split("\n").length}: I9 — duplicate consumer '${name}' (first registered in ${seen.get(name)})`);
+            } else {
+                seen.set(name, `${rel}:${stripped.slice(0, m.index).split("\n").length}`);
+            }
+        }
+    }
+}
+
 if (failures.length) {
     console.error(`invariant lint FAILED (${failures.length} violation${failures.length === 1 ? "" : "s"}):`);
     for (const f of failures) console.error(`  ${f}`);

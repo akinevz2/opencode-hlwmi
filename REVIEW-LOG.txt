@@ -76,3 +76,6 @@ One adjacent check worth confirming — the notification callback must carry the
 > build · glm-5.3-flash
 [0m✱ [0mGrep "withFact|replaceConsumer|registeredNames|foldOps|opMonoid" [90min src · 7 matches[0m
 > build · glm-5.3-flash
+All evidence is in. Writing the review:
+[0m← [0mWrite REVIEW-STATE-API.md
+Created file successfully: REVIEW-STATE-API.md
