@@ -174,7 +174,7 @@ export class Supervisor {
             : spawnNotification({
                 summary: "hlwmi — agent interrupted",
                 body: `${title || key.sessionID}\nintervention: the wm is locked to operator priority`,
-                items: "bring to foreground\nbring to foreground and resume\nhalt\n",
+                items: "bring to foreground\nbring to foreground and resume\n",
                 sessionID: key.sessionID,
             });
         entry.pid = proc.pid;
@@ -199,14 +199,23 @@ export class Supervisor {
         return key.sessionID || "engage";
     }
 
-    /** The reentrant callback landed: perform the action, then re-arm
-     *  the same notification (persistent until lift) — except a
-     *  resumed session, whose notification is retired. */
-    async notifAction(sessionID: string, action: string): Promise<void> {
+    /** The reentrant callback landed: the action arrives AS THE
+     *  VISIBLE ITEM TEXT (dunstify-callback appends the selected item
+     *  verbatim) — map the labels to behaviors. Re-arm the same
+     *  notification (persistent until lift) — except a resumed
+     *  session, whose notification is retired. */
+    async notifAction(sessionID: string, item: string): Promise<void> {
         const key: NotificationKey = sessionID ? { kind: "session", sessionID } : { kind: "engage", sessionID: "" };
         const entry = this.notifications.get(this.keyOf(key));
         if (entry) entry.consumed = true;
-        console.error(`hlwm daemon: notification action '${action}' for ${sessionID || "(engage)"}`);
+        console.error(`hlwm daemon: notification action '${item}' for ${sessionID || "(engage)"}`);
+
+        // the label → behavior mapping (the dunst menu shows these)
+        const action =
+            item.startsWith("bring to foreground and resume") ? "focus-resume"
+            : item.startsWith("bring to foreground") ? "focus"
+            : item.startsWith("review") ? "review"
+            : "unknown";
 
         switch (action) {
             case "focus": {
@@ -236,16 +245,6 @@ export class Supervisor {
                 this.notifications.delete(this.keyOf(key));
                 return;
             }
-            case "halt": {
-                const j = this.journal.find((e) => e.sessionID === sessionID);
-                if (j) j.halted = true;
-                await sendSynthetic(
-                    sessionID,
-                    "halt chosen from the hlwmi notification: you stay interrupted; do not continue until the user submits a follow-up.",
-                );
-                await mirrorJournal(this);
-                break;
-            }
             case "review": {
                 // no resume, no re-locking: re-show every notification
                 for (const e of this.journal) {
@@ -253,6 +252,8 @@ export class Supervisor {
                 }
                 break;
             }
+            default:
+                console.error(`hlwm daemon: unmapped notification action '${item}' — re-arming only`);
         }
         // re-arm the SAME notification — recursive re-entrancy until lift
         this.arm(key, entry?.title ?? "");
