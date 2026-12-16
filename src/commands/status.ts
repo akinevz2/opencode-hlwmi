@@ -22,11 +22,13 @@ export default defineCommand({
         quiet: option(z.boolean().default(false), {
             description: "machine-terse single line",
             short: "q",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
         sessions: option(z.boolean().default(false), {
             description: "also list the opencode sessions (ordered: oldest running first)",
             short: "s",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
     },
     handler: async ({ flags }) => {
         // daemon-first

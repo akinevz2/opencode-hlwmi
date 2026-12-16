@@ -25,7 +25,8 @@ export default defineCommand({
         force: option(z.boolean().default(false), {
             description: "unlock even if the recorded locking PID is dead (crash recovery)",
             short: "f",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
     },
     handler: async ({ flags }) => {
         const lockPid = await readLockPid();

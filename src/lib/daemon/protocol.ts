@@ -18,6 +18,8 @@ export type DaemonOp =
     | "status"
     | "auth"
     | "notif-action"
+    | "observer-toggle"
+    | "observer-close"
     | "halt"
     | "decrement"
     | "lift"

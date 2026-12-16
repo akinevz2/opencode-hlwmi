@@ -4,32 +4,79 @@
 import type { Command, CLI, GeneratedOptionMeta, RegisteredCommands, CommandOptions, GeneratedCommandMeta } from '@bunli/core'
 import { createGeneratedHelpers, registerGeneratedStore } from '@bunli/core'
 
+import Complete from '../src/commands/complete.js'
 import Focus from '../src/commands/focus.js'
+import Observer from '../src/commands/observer.js'
+import Resume from '../src/commands/resume.js'
 import Review from '../src/commands/review.js'
+import Status from '../src/commands/status.js'
 import Suspend from '../src/commands/suspend.js'
 import Unsuspend from '../src/commands/unsuspend.js'
 
 // Narrow list of command names to avoid typeof-cycles in types
-const names = ['focus', 'review', 'suspend', 'unsuspend'] as const
+const names = ['complete', 'focus', 'observer', 'resume', 'review', 'status', 'suspend', 'unsuspend'] as const
 type GeneratedNames = typeof names[number]
 
 const modules: Record<GeneratedNames, Command<any>> = {
+  'complete': Complete,
   'focus': Focus,
+  'observer': Observer,
+  'resume': Resume,
   'review': Review,
+  'status': Status,
   'suspend': Suspend,
   'unsuspend': Unsuspend
 } as const
 
 const metadata: Record<GeneratedNames, GeneratedCommandMeta> = {
+  'complete': {
+      name: 'complete',
+      description: 'print the enrolled (compile-time witnessed) completion surface',
+      options: {
+        'util': { type: 'z.string.optional', required: false, hasDefault: false, description: 'restrict to one enrolled utility', short: 'u', schema: {"type":"zod","method":"optional","args":[]}, validator: '(val) => true' },
+        'raw': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'print the enrolled JSON instead of the flattened surface', short: 'r', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":864,"end":869,"loc":{"start":{"line":22,"column":40,"index":864},"end":{"line":22,"column":45,"index":869}},"value":false}}]}, validator: '(val) => true' }
+      },
+      path: './src/commands/complete'
+    },
   'focus': {
       name: 'focus',
       description: 'give the operator the live WM back (one refcount step) — agents stay frozen',
       path: './src/commands/focus'
     },
+  'observer': {
+      name: 'observer',
+      description: 'spawn/toggle the purpose-oriented status terminal (the Mod-u observer)',
+      options: {
+        'command': { type: 'z.string.default', required: true, hasDefault: true, default: "hlwm status", description: 'the command whose output the terminal displays', short: 'c', schema: {"type":"zod","method":"default","args":[{"type":"literal","value":"hlwm status"}]}, validator: '(val) => true' },
+        'toggle': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'close the open observer instead of spawning', short: 't', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1120,"end":1125,"loc":{"start":{"line":26,"column":43,"index":1120},"end":{"line":26,"column":48,"index":1125}},"value":false}}]}, validator: '(val) => true' },
+        'live': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'repaint as the previous run completes', short: 'l', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1313,"end":1318,"loc":{"start":{"line":31,"column":41,"index":1313},"end":{"line":31,"column":46,"index":1318}},"value":false}}]}, validator: '(val) => true' },
+        'watch': { type: 'z.number.optional', required: false, hasDefault: false, description: 'repaint every N seconds (watch mode)', short: 'w', schema: {"type":"zod","method":"optional","args":[]}, validator: '(val) => true' },
+        'distracting': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'grab focus on show; hide on focus loss', short: 'd', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1655,"end":1660,"loc":{"start":{"line":40,"column":48,"index":1655},"end":{"line":40,"column":53,"index":1660}},"value":false}}]}, validator: '(val) => true' },
+        'tiling': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'spawn in the current tiling frame instead of floating bottom-right', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1811,"end":1816,"loc":{"start":{"line":44,"column":43,"index":1811},"end":{"line":44,"column":48,"index":1816}},"value":false}}]}, validator: '(val) => true' }
+      },
+      path: './src/commands/observer'
+    },
+  'resume': {
+      name: 'resume',
+      description: 'release the agent lock WITHOUT messaging the interrupted sessions',
+      options: {
+        'force': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'unlock even if the recorded locking PID is dead (crash recovery)', short: 'f', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1113,"end":1118,"loc":{"start":{"line":25,"column":42,"index":1113},"end":{"line":25,"column":47,"index":1118}},"value":false}}]}, validator: '(val) => true' }
+      },
+      path: './src/commands/resume'
+    },
   'review': {
       name: 'review',
       description: 'minimize all dunst notifications, then re-show every agent-focus notification',
       path: './src/commands/review'
+    },
+  'status': {
+      name: 'status',
+      description: 'lock state, refcount, owner, interrupted sessions, armed notifications',
+      options: {
+        'quiet': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'machine-terse single line', short: 'q', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1003,"end":1008,"loc":{"start":{"line":22,"column":42,"index":1003},"end":{"line":22,"column":47,"index":1008}},"value":false}}]}, validator: '(val) => true' },
+        'sessions': { type: 'z.boolean.default', required: true, hasDefault: true, default: false, description: 'also list the opencode sessions (ordered: oldest running first)', short: 's', schema: {"type":"zod","method":"default","args":[{"type":"unknown","raw":{"type":"BooleanLiteral","start":1182,"end":1187,"loc":{"start":{"line":27,"column":45,"index":1182},"end":{"line":27,"column":50,"index":1187}},"value":false}}]}, validator: '(val) => true' }
+      },
+      path: './src/commands/status'
     },
   'suspend': {
       name: 'suspend',

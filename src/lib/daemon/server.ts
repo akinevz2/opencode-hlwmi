@@ -35,6 +35,8 @@ import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js"
 import { NotifyManager, type NotificationKey } from "../notify-manager.js";
 import { findSessionWindow } from "../notify.js";
 import { getPauseResource } from "../resources/pause.js";
+import { getHookStream } from "../resources/hooks.js";
+import { spawnObserver } from "../observer.js";
 import { SUSPENDED_TAG } from "../../commands/suspend.js";
 import { soft } from "../soft.js";
 
@@ -58,6 +60,9 @@ export class Supervisor {
     lifting = false;
     lockRefcount = 0;
     server: any = null;
+    /** the observer handles (the stdio-held terminals) */
+    observers = new Map<string, any>();
+    registerMonitorAttrsCache: any = null;
 
     constructor(operator: string) {
         this.operator = operator;
@@ -161,6 +166,55 @@ export class Supervisor {
     }
 
     // ---- notifications (the managed-object state machine) ---------------
+
+    /** the focused monitor's attr payload (read through herbstutil;
+     *  cached per placement — the monitor does not move mid-pause) */
+    async registerMonitorAttrs(): Promise<any> {
+        const { resolveUtility, hcRaw } = await import("../wm.js");
+        const herbstutil = resolveUtility("herbstutil");
+        if (!herbstutil) throw new Error("the herbstutil binary is unresolvable (the monitor geometry)");
+        const mon = await hcRaw(herbstutil, ["attr", "monitors.focus."]);
+        if (!mon?.ok) throw new Error("the monitor geometry read failed");
+        try {
+            this.registerMonitorAttrsCache = JSON.parse(mon.stdout)?.attributes;
+            return this.registerMonitorAttrsCache;
+        } catch (e) {
+            throw new Error(`the monitor geometry parse failed: ${e instanceof Error ? e.message : e}`);
+        }
+    }
+
+    /** the event wiring (the hook stream — ZERO polling): observer
+     *  spawn placement, focus-loss hiding, growth, retirement. */
+    wireObserverEvents(): void {
+        const hooks = getHookStream();
+        const observer = () => this.observers.get("main");
+        hooks.subscribe("rule", (e) => {
+            if (!e.args[0]?.startsWith("hlwmi_observer_spawned")) return;
+            const t = observer();
+            if (!t) return;
+            t.winid = e.args[1];
+            void t.place(this.registerMonitorAttrsCache).catch((err) =>
+                console.error("hlwm daemon: observer place failed:", err));
+        });
+        hooks.subscribe("focus_changed", (e) => {
+            const t = observer();
+            if (!t?.open || !t.winid || !t.opts.distracting) return;
+            if (e.args[0] && e.args[0] !== t.winid) {
+                void t.hide().catch(() => {});
+            }
+        });
+        hooks.subscribe("hlwmi_observer_grew", (e) => {
+            const t = observer();
+            if (!t?.open) return;
+            const cols = Number(e.args[1]), rows = Number(e.args[2]);
+            if (!Number.isFinite(cols) || !Number.isFinite(rows)) return;
+            void t.grow(this.registerMonitorAttrsCache, cols, rows).catch((err) =>
+                console.error("hlwm daemon: observer grow failed:", err));
+        });
+        hooks.subscribe("hlwmi_observer_gone", () => {
+            this.observers.delete("main");
+        });
+    }
 
     arm(key: NotificationKey, title: string): void {
         const items = key.kind === "engage"
@@ -278,6 +332,38 @@ export class Supervisor {
                 // callback (event-driven)
                 const resolved = this.notifications.resolve(req.sessionID ?? "", req.action ?? "");
                 this.reply(socket, { ok: resolved });
+                return;
+            }
+            case "observer-toggle": {
+                // the Mod-u toggle: an open observer → dismiss (the
+                // stdio "exit" — closing the write end is synonymous);
+                // none → spawn + hold the handle here (the daemon owns
+                // the stdio pipe across CLI invocations)
+                if (!this.authed(req)) return void this.reply(socket, { ok: false, error: "unauthorized" });
+                const open = this.observers.get("main");
+                if (open?.open) {
+                    await open.exit();
+                    this.observers.delete("main");
+                    this.reply(socket, { ok: true, state: this.state().state });
+                    return;
+                }
+                const mon = await this.registerMonitorAttrs();
+                const term = await spawnObserver(
+                    {
+                        command: req.title ?? "hlwm status",
+                        distracting: false,
+                        tiling: false,
+                        live: true,
+                    },
+                    mon,
+                    (winid) => {
+                        // the rule hook landed the winid: place it
+                        void term.place(this.registerMonitorAttrsCache).catch((e) =>
+                            console.error(`hlwm daemon: observer place failed:`, e));
+                    },
+                );
+                this.observers.set("main", term);
+                this.reply(socket, { ok: true, state: this.state().state });
                 return;
             }
             case "halt": {
@@ -427,6 +513,7 @@ export async function runDaemon(operator: string): Promise<void> {
     sup.lockRefcount = s.refcount;
     await mirrorJournal(sup);
     console.error(`hlwm daemon: supervising suspension (pid ${process.pid}, socket ${DAEMON_SOCKET})`);
+    sup.wireObserverEvents();
     // the keep-alive + the event wiring (ZERO polling): the hook
     // stream child + the listen server hold the event loop alive; the
     // notification machinery is pure callbacks; the pause resource

@@ -13,6 +13,7 @@
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 import { ManagedTerminal, OBSERVER_CLASS } from "../lib/observer.js";
+import { readMeta, metaAlive, authedCall } from "../lib/daemon/client.js";
 
 export default defineCommand({
     name: "observer" as never,
@@ -25,11 +26,13 @@ export default defineCommand({
         toggle: option(z.boolean().default(false), {
             description: "close the open observer instead of spawning",
             short: "t",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
         live: option(z.boolean().default(false), {
             description: "repaint as the previous run completes",
             short: "l",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
         watch: option(z.number().optional(), {
             description: "repaint every N seconds (watch mode)",
             short: "w",
@@ -40,10 +43,29 @@ export default defineCommand({
         }),
         tiling: option(z.boolean().default(false), {
             description: "spawn in the current tiling frame instead of floating bottom-right",
-       , argumentKind: "flag" }),
+            argumentKind: "flag",
+        }),
     },
     handler: async ({ flags }) => {
-        // the toggle: open → close
+        // the DAEMON owns the observer handles (the stdio pipes live
+        // as long as the daemon does) — route through the socket
+        const meta = await readMeta();
+        if (meta && (await metaAlive(meta))) {
+            const res = await authedCall({
+                op: "observer-toggle",
+                title: flags.command,
+                who: "cli",
+            });
+            if (res?.ok) {
+                console.log(`observer: toggled via the daemon (${flags.command})`);
+                return;
+            }
+            console.error("observer: the daemon refused/failed — falling back to the standalone spawn");
+        }
+
+        // the standalone fallback (no daemon): spawn directly; the
+        // handle dies with this CLI — the toggle's liveness then
+        // degrades to the window-class scan
         if (flags.toggle) {
             const closed = await ManagedTerminal.closeByClass(OBSERVER_CLASS);
             if (closed) {
@@ -63,11 +85,11 @@ export default defineCommand({
             watch: flags.watch,
         });
         console.log(
-            `observer: spawned (${flags.command}${flags.live ? ", live" : ""}` +
+            `observer: spawned standalone (${flags.command}${flags.live ? ", live" : ""}` +
                 `${flags.watch ? `, watch ${flags.watch}s` : ""}` +
                 `${flags.distracting ? ", distracting" : ""}` +
                 `${flags.tiling ? ", tiling" : ", floating bottom-right"})`,
         );
-        void term; // the handle is the daemon's/caller's to keep
+        void term;
     },
 });

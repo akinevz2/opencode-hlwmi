@@ -1,64 +1,56 @@
 // src/lib/observer.ts — the PURPOSE-ORIENTED TERMINAL as a managed,
-// API-driven object (library style; the Mod-u toggle's engine).
+// stdio-driven object (library style; the daemon owns the handles).
 //
-// A ManagedTerminal is spawnable, awaitable, closable, hideable,
-// showable and focusable:
+// ARCHITECTURE (v0.3.0, the stdio proposal):
 //
-//   const term = await ManagedTerminal.spawn({
-//     command: "hlwm status",
-//     distracting: false,   // true: grabs focus; hides on focus loss
-//     tiling: false,        // true: opens in the current tiling frame
-//     live: true,           // the output repaints as the command changes
-//   });
-//   await term.closed;      // resolves when the terminal is gone
-//   await term.hide(); await term.show(); await term.focus();
-//   await term.recompute(); // re-measure the output bounds, resize
+//   the DAEMON spawns the terminal's wrapper process and HOLDS ITS
+//   STDIN. The wrapper is a blocking message reader:
 //
-// Geometry: bottom-right of the focused monitor's usable area (the
-// dclock $Mod-z pattern — computed from herbstutil's monitor
-// geometry, the polybar pad reserved), the SIZE adapting to the
-// command's output bounds (measured by running the command once
-// through a pipe; grown on later repaints within reason).
+//     "refresh"        → re-run the command (repaint)
+//     "focus"          → focus grab (herbstclient jumpto, direct)
+//     "move X Y W H"   → herbstclient floating_geometry (direct)
+//     "exit"           → dismiss
+//     EOF              → dismiss (closing the stdio / disowning the
+//                        process IS the exit)
 //
-// The repaint contract (live): the command runs inside a generated
-// wrapper script that clears + re-runs it on each tick (watch-style:
-// on a fixed period; live-style: on the previous run's completion),
-// and — floating only — re-measures its own output and resizes its
-// own window via the hlwm floating_geometry attr (the wrapper's
-// ancestry is NOT agentic: the terminal is a WM-spawned child, so
-// the shim passes it straight to the real herbstclient).
+//   the daemon learns the wrapper's window id from the RULE HOOK
+//   (rule once … hook=hlwmi_observer_spawned → `rule <hook> <winid>`
+//   on the hook stream — zero polling), then drives it: placement
+//   bottom-right, focus-on-show, hide-on-focus-loss (the
+//   focus_changed hook), growth on repaint (the wrapper reports its
+//   output bounds via its own re-measure before repainting — the
+//   daemon writes "move" with the adapted geometry, within caps).
+//
+// The managed handle: awaitable (closed), cancellable (exit), and
+// toggled through the daemon's socket — never window-class scans.
 
 import { recordCall } from "./trace.js";
-import { ResolutionError } from "./soft.js";
-import { hc, hcRaw, listClients } from "./wm.js";
-import { ensureRuntimeDir, runtimeFile } from "./runtime.js";
-import { resolveUtility } from "./wm.js";
 import { soft } from "./soft.js";
+import { hc, ensureLockAttr } from "./wm.js";
+import { ensureRuntimeDir, runtimeFile } from "./runtime.js";
+import { getHookStream, emitHook } from "./resources/hooks.js";
 
 export interface ObserverOptions {
-    /** the command whose output the terminal displays */
     command: string;
-    /** true: grab focus on show, hide on focus loss; false: never steals */
+    /** true: focus on show; hide on focus loss */
     distracting: boolean;
-    /** true: spawn in the current tiling frame; false: floating
-     *  bottom-right with adaptive geometry */
+    /** true: the current tiling frame; false: floating bottom-right */
     tiling: boolean;
-    /** repaint when the previous run completes (steady-state refresh) */
+    /** repaint when the previous run completes */
     live: boolean;
-    /** watch mode: repaint on a periodical timer (seconds; default 2) */
+    /** watch mode: repaint every N seconds (the wrapper's tick) */
     watch?: number;
-    /** the class name for the WM rule + the toggle's identity */
     klass?: string;
 }
 
 export const OBSERVER_CLASS = "HlwmObserver";
-const POLYBAR_PAD_DOWN = 33;
-const GROW_CAP_COLS = 200; // the "within reason" bounds
+const POLYBAR_PAD_DOWN_DEFAULT = 33;
+const GROW_CAP_COLS = 200;
 const GROW_CAP_ROWS = 60;
 
 function colsRowsOf(output: string): { cols: number; rows: number } {
-    const lines = output.split("\n");
-    const rows = Math.max(1, lines.filter((l, i) => i < lines.length - 1 || l !== "").length);
+    const lines = output.replace(/\n$/, "").split("\n");
+    const rows = Math.max(1, lines.length);
     const cols = Math.max(1, ...lines.map((l) => l.length));
     return {
         cols: Math.min(GROW_CAP_COLS, Math.max(20, cols + 2)),
@@ -66,245 +58,217 @@ function colsRowsOf(output: string): { cols: number; rows: number } {
     };
 }
 
-/** Generate the repaint wrapper (the command runs INSIDE the
- *  terminal; floating mode grows the window to fit the output). */
-function wrapperScript(opts: ObserverOptions, cols: number, rows: number): string {
+/** The wrapper: a BLOCKING stdin message reader (no busy loops —
+ *  `read` parks the process until a message or EOF arrives). The
+ *  repaint tick (watch/live) is the wrapper's own cycle; growth is
+ *  reported to the daemon via emit_hook (the daemon answers with
+ *  "move"). */
+function wrapperScript(opts: ObserverOptions): string {
     const interval = opts.watch ?? 2;
-    const tick = opts.watch
-        ? `sleep ${interval}`
-        : opts.live ? "sleep 2" : 'read -r -p "" _ || true';
     return `#!/usr/bin/env bash
-# hlwm observer wrapper — GENERATED (lib/observer.ts). No awk: the
-# grow-to-fit uses cut/sort only.
+# hlwm observer wrapper — GENERATED (lib/observer.ts). The control
+# channel is STDIN: refresh | focus | move X Y W H | exit | EOF(=exit).
 set -uo pipefail
-cols=${cols}; rows=${rows}
 cmd=${JSON.stringify(opts.command)}
-${opts.tiling ? `
-while :; do clear; eval "$cmd"; ${tick}; done
-` : `
-own_win() {
-  pgid=$(ps -o pgid= -p $$ | tr -d ' ')
-  for w in $(herbstclient list_clients 2>/dev/null); do
-    c=$(herbstclient attr clients.$w.pgid 2>/dev/null || echo 0)
-    [ "$c" = "$pgid" ] && { echo "$w"; return; }
-  done
-}
-grow() {
-  w=$(own_win) || return 0
-  [ -n "$w" ] || return 0
+klass=${JSON.stringify(opts.klass ?? OBSERVER_CLASS)}
+tick=${opts.watch ? `sleep ${interval}` : opts.live ? "sleep 2" : "read -r _ || true"}
+
+repaint() { clear; eval "$cmd"; }
+report_growth() {
   out=$(eval "$cmd" 2>/dev/null)
   nc=$(printf '%s\\n' "$out" | while IFS= read -r l; do printf '%s\\n' "\${#l}"; done | sort -n | tail -1)
   nr=$(printf '%s\\n' "$out" | grep -c '')
-  grew=0
-  [ "\${nc:-0}" -gt "$cols" ] && [ "$nc" -lt ${GROW_CAP_COLS} ] && cols=$(( nc + 2 )) && grew=1
-  [ "\${nr:-0}" -gt "$rows" ] && [ "$nr" -lt ${GROW_CAP_ROWS} ] && rows=$(( nr + 1 )) && grew=1
-  [ "$grew" = "1" ] && herbstclient attr clients.$w.floating_geometry "$(( cols * 9 ))x$(( rows * 18 ))" 2>/dev/null
+  herbstclient emit_hook hlwmi_observer_grew "$klass" "$nc" "$nr" 2>/dev/null
 }
-while :; do clear; eval "$cmd"; grow; ${tick}; done
-`}
+do_focus() {
+  w=$(herbstclient attr clients.focus.winid 2>/dev/null)
+  : # focus is the daemon's call (it knows the winid from the rule hook)
+}
+on_move() {
+  # move <x> <y> <w> <h> — herbstclient directly
+  herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating true 2>/dev/null
+  herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating_geometry "$3x$4+$1+$2" 2>/dev/null
+}
+
+repaint
+${opts.live || opts.watch ? `(
+  while :; do
+    $tick
+    repaint
+    report_growth
+  done
+) & REPAINTER=$!
+` : ""}
+# the control channel: park on read until a message or EOF
+while IFS= read -r msg; do
+  case "$msg" in
+    refresh) repaint; report_growth ;;
+    focus) do_focus ;;
+    move\\ *) on_move \$\${msg#move } ;;
+    exit) break ;;
+  esac
+done
+kill \${REPAINTER:-0} 2>/dev/null
+herbstclient emit_hook hlwmi_observer_gone "$klass" 2>/dev/null
+exit 0
 `;
 }
 
-export class ManagedTerminal {
-    readonly pid: number;
-    readonly opts: ObserverOptions;
-    readonly wrapper: string;
-    private _closed = false;
-    readonly closed: Promise<void>;
-
-    private constructor(pid: number, opts: ObserverOptions, wrapper: string, closedPromise: Promise<void>) {
-        this.pid = pid;
-        this.opts = opts;
-        this.wrapper = wrapper;
-        this.closed = closedPromise;
-    }
-
-    /** The managed spawn (the whole sequence: measure → rule → spawn
-     *  → identify → place → focus/hide). */
-    static async spawn(opts: ObserverOptions): Promise<ManagedTerminal> {
-        await ensureRuntimeDir();
-        const klass = opts.klass ?? OBSERVER_CLASS;
-        const wrapper = runtimeFile(`observer.${klass}.${Date.now()}.sh`);
-
-        // 1) measure the output bounds ONCE (through a pipe)
-        const probe = Bun.spawn(["bash", "-c", opts.command], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-        const probeOut = await new Response(probe.stdout).text();
-        const { cols, rows } = colsRowsOf(probeOut);
-
-        // 2) the closed promise + the handle
-        let closedResolve!: () => void;
-        const closed = new Promise<void>((r) => { closedResolve = r; });
-        const term = new ManagedTerminal(0, opts, wrapper, closed);
-
-        // 3) the wrapper script
-        await Bun.write(wrapper, wrapperScript(opts, cols, rows));
-        await Bun.$`chmod 755 ${wrapper}`.quiet();
-
-        // 4) spawn (the geometry rule under lock — the dclock pattern)
-        await hc("lock");
-        try {
-            if (!opts.tiling) {
-                await hc("rule", "once", `class=${klass}`, "floating=on", `focus=${opts.distracting ? "on" : "off"}`);
-            } else if (opts.distracting) {
-                await hc("rule", "once", `class=${klass}`, "focus=on");
-            }
-            const termBin = (await resolveTerminal()) ?? "alacritty";
-            recordCall(termBin, ["--class", klass, "-e", "bash", wrapper]);
-            Bun.spawn([termBin, "--class", klass, "-e", "bash", wrapper], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-        } finally {
-            await hc("unlock");
-        }
-
-        // 5) identify + place (floating: bottom-right of the usable area)
-        //    — patient: the first alacritty launch can take seconds
-        if (!opts.tiling) {
-            for (let i = 0; i < 40; i++) {
-                await Bun.sleep(250);
-                const win = await findOwnWindow(klass);
-                if (win) {
-                    await placeBottomRight(win, cols, rows);
-                    if (opts.distracting) await hc("jumpto", win);
-                    break;
-                }
-            }
-        } else if (opts.distracting) {
-            await Bun.sleep(400);
-            const win = await findOwnWindow(klass);
-            if (win) await hc("jumpto", win);
-        }
-
-        // 5) the focus-loss hide (distracting mode): a watcher
-        if (opts.distracting && !opts.tiling) {
-            void (async () => {
-                while (!term._closed) {
-                    const win = await findOwnWindow(klass);
-                    if (!win) break;
-                    const focused = await readFocusedWinid();
-                    if (focused && focused !== win) {
-                        await term.hide();
-                        break;
-                    }
-                    await Bun.sleep(500);
-                }
-            })();
-        }
-
-        void (async () => {
-            // reap: when the process disappears, resolve closed
-            while (!term._closed) {
-                const win = await findOwnWindow(klass);
-                if (!win) break;
-                await Bun.sleep(500);
-            }
-            try {
-                Bun.spawnSync(["rm", "-f", wrapper]);
-            } catch (e) { soft("fail-soft", e); }
-            closedResolve();
-        })();
-
-        return term;
-    }
-
-    private _closed = false;
-
-    async hide(): Promise<void> {
-        const win = await findOwnWindow(this.opts.klass ?? OBSERVER_CLASS);
-        if (win) await hc("set_attr", `clients.${win}.minimized`, "true");
-    }
-
-    async show(): Promise<void> {
-        const win = await findOwnWindow(this.opts.klass ?? OBSERVER_CLASS);
-        if (win) await hc("set_attr", `clients.${win}.minimized`, "false");
-    }
-
-    async focus(): Promise<void> {
-        const win = await findOwnWindow(this.opts.klass ?? OBSERVER_CLASS);
-        if (win) await hc("jumpto", win);
-    }
-
-    /** Re-measure the output bounds and resize (floating only). */
-    async recompute(): Promise<void> {
-        if (this.opts.tiling) return;
-        const probe = Bun.spawn(["bash", "-c", this.opts.command], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-        const out = await new Response(probe.stdout).text();
-        const { cols, rows } = colsRowsOf(out);
-        const win = await findOwnWindow(this.opts.klass ?? OBSERVER_CLASS);
-        if (win) await placeBottomRight(win, cols, rows);
-    }
-
-    async close(): Promise<void> {
-        this._closed = true;
-        const win = await findOwnWindow(this.opts.klass ?? OBSERVER_CLASS);
-        if (win) await hc("close", win);
-    }
-
-    /** Class-level close (the toggle's close half): close the open
-     *  observer window regardless of which handle spawned it. */
-    static async closeByClass(klass: string): Promise<boolean> {
-        const win = await findOwnWindow(klass);
-        if (!win) return false;
-        await hc("close", win);
-        return true;
-    }
-}
-
-// ---- the placement helpers ---------------------------------------------
-
-async function readFocusedWinid(): Promise<string | null> {
-    const r = await hc("attr", "clients.focus.winid");
-    return r?.ok ? r.stdout.trim() : null;
-}
-
-export async function findOwnWindow(klass: string): Promise<string | null> {
-    const clients = await listClients();
-    return clients.find((c) => c.klass === klass)?.winid ?? null;
-}
-
-/** Bottom-right of the focused monitor's USABLE area (the polybar pad
- *  reserved) — the dclock geometry rule, via herbstutil's geometry.
- *  EXCEPTION-FIRST: an unresolvable herbstutil, an unreadable
- *  geometry, or a malformed shape THROWS — a default would silently
- *  place the observer wrong.
- *
- *  The herbstutil JSON shape (verified live):
- *    attributes.geometry = {x,y,width,height}  (numbers)
- *    attributes.pad_down/pad_up               (numbers) */
-export async function placeBottomRight(winid: string, cols: number, rows: number): Promise<void> {
-    const herbstutil = resolveUtility("herbstutil");
-    if (!herbstutil) throw new ResolutionError("the herbstutil binary (needed for the monitor geometry)");
-    const mon = await hcRaw(herbstutil, ["attr", "monitors.focus."]);
-    if (!mon?.ok) throw new ResolutionError("the monitor geometry read (herbstutil attr monitors.focus.)");
-    let attrs: any;
-    try {
-        attrs = JSON.parse(mon.stdout)?.attributes;
-    } catch (e) {
-        throw new ResolutionError(`the monitor geometry parse: ${e instanceof Error ? e.message : e}`);
-    }
+/** The geometry: bottom-right of the focused monitor's USABLE area —
+ *  the herbstutil JSON shape (attributes.geometry as numbers).
+ *  EXCEPTION-FIRST: unresolvable/missing geometry THROWS. */
+export function geometryFromMonitor(
+    attrs: any,
+    cols: number,
+    rows: number,
+): { w: number; h: number; x: number; y: number } {
     const geo = attrs?.geometry;
     if (!geo || typeof geo.width !== "number" || typeof geo.height !== "number") {
-        throw new ResolutionError(`the monitor geometry shape (got '${JSON.stringify(geo)?.slice(0, 80)}')`);
+        throw new Error(`monitor geometry shape (got '${JSON.stringify(geo)?.slice(0, 80)}')`);
     }
-    const padDown = typeof attrs.pad_down === "number" ? attrs.pad_down : POLYBAR_PAD_DOWN;
+    const padDown = typeof attrs.pad_down === "number" ? attrs.pad_down : POLYBAR_PAD_DOWN_DEFAULT;
     const padUp = typeof attrs.pad_up === "number" ? attrs.pad_up : 0;
     const width = geo.width, height = geo.height;
     const cellW = 9, cellH = 18;
     const w = Math.min(width - 40, cols * cellW + 16);
     const h = Math.min(height - padDown - padUp - 20, rows * cellH + 16);
-    const x = width - w - 10;
-    const y = height - h - padDown;
-    await hc("set_attr", `clients.${winid}.floating`, "true");
-    await hc("set_attr", `clients.${winid}.floating_geometry`, `${w}x${h}+${x}+${y}`);
+    return { w, h, x: width - w - 10, y: height - h - padDown };
 }
 
-/** The user's terminal (Alacritty per the dots), resolvable: the
- *  HLWMI_TERMINAL override → $TERMINAL/$XTERM → alacritty. */
+/** The managed handle: the daemon owns these; the stdio write end is
+ *  the control channel (close it = dismiss). */
+export class ManagedTerminal {
+    readonly proc: any;
+    readonly opts: ObserverOptions;
+    winid: string | null = null;
+    cols: number;
+    rows: number;
+    private _closed = false;
+    readonly closed: Promise<void>;
+
+    constructor(proc: any, opts: ObserverOptions, cols: number, rows: number, closed: Promise<void>) {
+        this.proc = proc;
+        this.opts = opts;
+        this.cols = cols;
+        this.rows = rows;
+        this.closed = closed;
+    }
+
+    get open(): boolean {
+        return !this._closed;
+    }
+
+    send(msg: string): boolean {
+        if (this._closed) return false;
+        try {
+            this.proc.stdin.write(msg + "\n");
+            return true;
+        } catch {
+            this._closed = true; // EPIPE = the wrapper is gone
+            return false;
+        }
+    }
+
+    /** the bottom-right placement (the daemon, once the rule hook
+     *  lands the winid) */
+    async place(monitorAttrs: any): Promise<void> {
+        if (!this.winid) throw new Error("place before the window id is known");
+        const { w, h, x, y } = geometryFromMonitor(monitorAttrs, this.cols, this.rows);
+        if (!this.opts.tiling) {
+            await hc("set_attr", `clients.${this.winid}.floating`, "true");
+            await hc("set_attr", `clients.${this.winid}.floating_geometry`, `${w}x${h}+${x}+${y}`);
+        }
+        if (this.opts.distracting) await hc("jumpto", this.winid);
+    }
+
+    /** grow to the reported bounds (within caps) */
+    async grow(monitorAttrs: any, cols: number, rows: number): Promise<void> {
+        this.cols = Math.min(GROW_CAP_COLS, Math.max(this.cols, cols));
+        this.rows = Math.min(GROW_CAP_ROWS, Math.max(this.rows, rows));
+        if (this.winid && !this.opts.tiling) await this.place(monitorAttrs);
+    }
+
+    async focus(): Promise<void> {
+        if (this.winid) await hc("jumpto", this.winid);
+    }
+
+    async hide(): Promise<void> {
+        if (this.winid) await hc("set_attr", `clients.${this.winid}.minimized`, "true");
+    }
+
+    /** dismiss: the exit message, then the stdio close (synonymous) */
+    async exit(): Promise<void> {
+        if (this._closed) return;
+        this.send("exit");
+        try {
+            this.proc.stdin.end();
+        } catch (e) {
+            soft("observer stdin end (already gone)", e);
+        }
+        this._closed = true;
+    }
+}
+
+export interface ObserverSpawnContext {
+    /** the focused monitor's attr payload (the daemon reads it once) */
+    monitorAttrs: any;
+}
+
+/** The daemon-side spawn: rule (the spawn hook carries the winid) →
+ *  spawn with a PIPE stdin → the handle. The winid arrives via the
+ *  hook stream (the manager subscribes). */
+export async function spawnObserver(
+    opts: ObserverOptions,
+    monitorAttrs: any,
+    onWinid: (winid: string) => void,
+): Promise<ManagedTerminal> {
+    await ensureRuntimeDir();
+    ensureLockAttr().catch(() => {});
+    const klass = opts.klass ?? OBSERVER_CLASS;
+    const wrapper = runtimeFile(`observer.${klass}.${Date.now()}.sh`);
+
+    // measure the output bounds ONCE
+    const probe = Bun.spawn(["bash", "-c", opts.command], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    const out = await new Response(probe.stdout).text();
+    const { cols, rows } = colsRowsOf(out);
+
+    await Bun.write(wrapper, wrapperScript(opts));
+    await Bun.$`chmod 755 ${wrapper}`.quiet();
+
+    // the spawn rule: the hook announces the winid on the stream
+    await hc("lock");
+    try {
+        if (!opts.tiling) {
+            await hc("rule", "once", `class=${klass}`, "floating=on", `focus=${opts.distracting ? "on" : "off"}`, `hook=hlwmi_observer_spawned`);
+        } else {
+            await hc("rule", "once", `class=${klass}`, `hook=hlwmi_observer_spawned`);
+        }
+        const term = (await resolveTerminal()) ?? "alacritty";
+        recordCall(term, ["--class", klass, "-e", "bash", wrapper]);
+        const proc = Bun.spawn([term, "--class", klass, "-e", "bash", wrapper], {
+            stdin: "pipe",
+            stdout: "ignore",
+            stderr: "ignore",
+        });
+        const termHandle = new ManagedTerminal(proc, opts, cols, rows, new Promise<void>((r) => {
+            void proc.exited.then(() => r());
+        }));
+        // the winid arrives via the hook stream (event-driven)
+        void getHookStream().once("rule", 15000).then((e) => {
+            if (e && e.args[0]?.startsWith("hlwmi_observer_spawned")) {
+                termHandle.winid = e.args[1];
+                onWinid(e.args[1]);
+            }
+        });
+        return termHandle;
+    } finally {
+        await hc("unlock");
+    }
+}
+
 async function resolveTerminal(): Promise<string | null> {
-    const candidates = [
-        process.env.HLWMI_TERMINAL,
-        process.env.TERMINAL,
-        process.env.XTERM,
-        "alacritty",
-    ].filter(Boolean) as string[];
+    const candidates = [process.env.HLWMI_TERMINAL, process.env.TERMINAL, process.env.XTERM, "alacritty"]
+        .filter(Boolean) as string[];
     for (const candidate of candidates) {
         const r = Bun.spawnSync(["bash", "-c", `command -v ${candidate} 2>/dev/null`], {
             stdout: "pipe", stderr: "ignore", stdin: "ignore",
@@ -314,3 +278,5 @@ async function resolveTerminal(): Promise<string | null> {
     }
     return null;
 }
+
+export { emitHook };
