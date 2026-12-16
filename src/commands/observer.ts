@@ -25,11 +25,11 @@ export default defineCommand({
         toggle: option(z.boolean().default(false), {
             description: "close the open observer instead of spawning",
             short: "t",
-        }),
+       , argumentKind: "flag" }),
         live: option(z.boolean().default(false), {
             description: "repaint as the previous run completes",
             short: "l",
-        }),
+       , argumentKind: "flag" }),
         watch: option(z.number().optional(), {
             description: "repaint every N seconds (watch mode)",
             short: "w",
@@ -40,7 +40,7 @@ export default defineCommand({
         }),
         tiling: option(z.boolean().default(false), {
             description: "spawn in the current tiling frame instead of floating bottom-right",
-        }),
+       , argumentKind: "flag" }),
     },
     handler: async ({ flags }) => {
         // the toggle: open → close

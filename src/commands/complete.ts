@@ -22,7 +22,7 @@ export default defineCommand({
         raw: option(z.boolean().default(false), {
             description: "print the enrolled JSON instead of the flattened surface",
             short: "r",
-        }),
+       , argumentKind: "flag" }),
     },
     handler: async ({ flags, positional }) => {
         if (flags.raw) {
