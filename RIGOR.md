@@ -21,12 +21,18 @@
 - both binaries carry the same version+sha+builtAt from the shared build-meta module.
 - the witness check fails the build when any allowed utility's surface changes.
 
+## invariants (cont.)
+- no empty catch handlers: every catch acts (soft-log) or throws — lint I7.
+
 ## findings
 - [ ] R1 | daemon/server.ts lift | killed blocker leaves the dunst popup on screen; lift must close the stack | guard: manager cancelAll + dunstctl close-all
 - [ ] R2 | daemon/server.ts notifAction | item text vs internal key mismatch made all actions no-ops | guard: label mapping + journal receipt
 - [ ] R3 | lib/self.ts detached spawn | stdio-ignore detached daemon died silently; spawn must be herbstclient spawn | guard: integration test + journal assert
 - [ ] R4 | wm.ts resolveUtility | Bun.file().exists() is a Promise; bare use returned a nonexistent candidate | guard: statSync + lint I2
-- [ ] R5 | daemon/server.ts runSuspension | undefined API session title crashed the arm ('sessionTitle.slice') | guard: matchWindowForTitle null-safe
+- [x] R5 | wm.ts matchWindowForTitle | undefined API session title crashed the arm | guard: null-safe + type, verified in build
+- [x] R2 | daemon/server.ts | item text vs internal key mismatch made all actions no-ops | guard: label mapping + journal receipt
+- [x] R4 | wm.ts resolveUtility | Bun.file().exists() is a Promise; bare use returned a nonexistent candidate | guard: statSync + lint I2
+- [ ] R6 | lib/resources/* | the event-driven resource layer (hooks/pause/notify-manager/observer) needs a live cycle test | guard: pending
 
 ## waived
 - suspend TTY gate: keybind spawns (herbstclient ancestry) accepted as the operator's hand — by design.
