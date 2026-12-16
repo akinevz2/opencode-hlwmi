@@ -67,12 +67,13 @@ function colsRowsOf(output: string): { cols: number; rows: number } {
  *  class-scan close. */
 function wrapperScript(opts: ObserverOptions, standalone = false): string {
     const interval = opts.watch ?? 2;
+    const tick = opts.watch ? `sleep ${interval}` : opts.live ? "sleep 2" : "read -r _ || true";
     return `#!/usr/bin/env bash
 # hlwm observer wrapper — GENERATED (lib/observer.ts).${standalone ? " STANDALONE: repaint-only (no daemon stdin)." : " The control channel is STDIN: refresh | focus | move X Y W H | exit | EOF(=exit)."}
 set -uo pipefail
 cmd=${JSON.stringify(opts.command)}
 klass=${JSON.stringify(opts.klass ?? OBSERVER_CLASS)}
-tick=${opts.watch ? `sleep ${interval}` : opts.live ? "sleep 2" : "read -r _ || true"}
+tick=${JSON.stringify(tick)}
 
 repaint() { clear; eval "$cmd"; }
 report_growth() {
@@ -82,7 +83,7 @@ report_growth() {
   herbstclient emit_hook hlwmi_observer_grew "$klass" "$nc" "$nr" 2>/dev/null
 }
 ${standalone ? `
-while :; do clear; eval "$cmd"; report_growth; $tick; done
+while :; do clear; eval "$cmd"; report_growth; eval "$tick"; done
 ` : `
 (
   while :; do
