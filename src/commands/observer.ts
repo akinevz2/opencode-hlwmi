@@ -13,7 +13,8 @@
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 import { spawnObserver, ManagedTerminal, OBSERVER_CLASS } from "../lib/observer.js";
-import { readMeta, metaAlive, authedCall } from "../lib/daemon/client.js";
+import { authedCall } from "../lib/daemon/client.js";
+import { ensureDaemon } from "../lib/resources/ensure.js";
 
 export default defineCommand({
     name: "observer" as never,
@@ -47,10 +48,13 @@ export default defineCommand({
         }),
     },
     handler: async ({ flags }) => {
-        // the DAEMON owns the observer handles (the stdio pipes live
-        // as long as the daemon does) — route through the socket
-        const meta = await readMeta();
-        if (meta && (await metaAlive(meta))) {
+        // the CAUSAL acquisition: the observer handle is DAEMON-OWNED
+        // (the stdio pipes live as long as the daemon) — the daemon is
+        // ensured (LAUNCHED --adopt when the socket is dead), and the
+        // toggle rides the socket. Only an unlaunchable daemon falls
+        // to the standalone spawn.
+        try {
+            const meta = await ensureDaemon();
             const res = await authedCall({
                 op: "observer-toggle",
                 title: flags.command,
@@ -60,7 +64,9 @@ export default defineCommand({
                 console.log(`observer: toggled via the daemon (${flags.command})`);
                 return;
             }
-            console.error("observer: the daemon refused/failed — falling back to the standalone spawn");
+            console.error("observer: the daemon toggle was not accepted — falling back to the standalone spawn");
+        } catch (e) {
+            console.error(`observer: the daemon is unlaunchable (${e instanceof Error ? e.message : String(e)}) — standalone`);
         }
 
         // the standalone fallback (no daemon): spawn directly — the
@@ -84,6 +90,13 @@ export default defineCommand({
             live: flags.live,
             watch: flags.watch,
         }, null, () => {}, true);
+        // the standalone placement: await the rule hook's winid, then
+        // place bottom-right (the CLI lives long enough for that)
+        const winid = await Promise.race([term.winidReady, Bun.sleep(12000).then(() => null)]);
+        if (winid) {
+            await term.place(await readMonitorAttrs());
+            console.log(`observer: placed bottom-right (${winid})`);
+        }
         console.log(
             `observer: spawned standalone (${flags.command}${flags.live ? ", live" : ""}` +
                 `${flags.watch ? `, watch ${flags.watch}s` : ""}` +

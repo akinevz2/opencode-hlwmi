@@ -172,8 +172,11 @@ for (const dir of SRC_DIRS) {
     const touchpoints = ["src/commands/suspend.ts", "src/commands/resume.ts", "src/commands/unsuspend.ts", "src/commands/focus.ts"];
     for (const t of touchpoints) {
         const text = readFileSync(path.join(ROOT, t), "utf8");
-        if (!text.includes("daemonFreshnessWarning")) {
-            failures.push(`${t}: I6 — the daemon touchpoint must assert daemonFreshnessWarning (stale-daemon detection)`);
+        // the freshness assertion lives in the SHARED causal layer
+        // (ensureDaemon/ensureDaemonForLift) — the touchpoints must
+        // route through it, not reimplement the check
+        if (!text.includes("ensureDaemon")) {
+            failures.push(`${t}: I6 — the daemon touchpoint must acquire via ensureDaemon/ensureDaemonForLift (the shared build-freshness assertion lives there)`);
         }
     }
 }
@@ -197,6 +200,24 @@ for (const dir of SRC_DIRS) {
             if (!decides) {
                 failures.push(`${rel}:${line}: I7 — empty catch handler; use the shared soft(context, e) (lib/soft.ts) or throw`);
             }
+        }
+    }
+}
+
+// I8 — NO NON-TERMINATING LOOPS (the determinism rule): `while :`,
+// `while true`, `for (;;)` — in TS sources AND the generated bash
+// templates (the strings live in the source text). All repetition is
+// event-caused: hook streams, stdin message readers (blocking, EOF-
+// terminating), timer callbacks, or the system watch binary.
+{
+    for (const file of [...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "scripts"))]) {
+        const rel = path.relative(ROOT, file);
+        if (rel === SELF) continue;
+        const text = readFileSync(file, "utf8");
+        const stripped = text.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+        for (const m of stripped.matchAll(/while\s*(:|true)\b|for\s*\(\s*;;\s*\)/g)) {
+            const line = stripped.slice(0, m.index).split("\n").length;
+            failures.push(`${rel}:${line}: I8 — non-terminating loop; every repetition must be event-caused (hooks, stdin messages, timers)`);
         }
     }
 }

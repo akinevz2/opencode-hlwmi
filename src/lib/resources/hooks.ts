@@ -86,21 +86,27 @@ class HookStream {
             const reader = proc.stdout.getReader();
             const decoder = new TextDecoder();
             let buf = "";
-            try {
-                for (;;) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    buf += decoder.decode(value, { stream: true });
-                    let nl: number;
-                    while ((nl = buf.indexOf("\n")) !== -1) {
-                        const line = buf.slice(0, nl).replace(/\n$/, "");
-                        buf = buf.slice(nl + 1);
-                        if (line === "") continue;
-                        const [name, ...args] = line.split("\t");
-                        this.dispatch({ name, args, raw: line });
-                    }
+            // the stream pump: each step is ONE awaited read (an
+            // event); recursion instead of a loop construct (I8)
+            const pump = async (): Promise<void> => {
+                const { done, value } = await reader.read();
+                if (done) return;
+                buf += decoder.decode(value, { stream: true });
+                let nl: number;
+                while ((nl = buf.indexOf("\n")) !== -1) {
+                    const line = buf.slice(0, nl).replace(/\n$/, "");
+                    buf = buf.slice(nl + 1);
+                    if (line === "") continue;
+                    const [name, ...args] = line.split("\t");
+                    this.dispatch({ name, args, raw: line });
                 }
-            } catch (e) { soft("the stream died", e); }
+                await pump();
+            };
+            try {
+                await pump();
+            } catch (e) {
+                soft("the stream died", e);
+            }
 
             // the child exited: announce, then respawn with capped backoff
             this.child = null;

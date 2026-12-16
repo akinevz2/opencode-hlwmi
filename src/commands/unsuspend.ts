@@ -8,8 +8,8 @@
 import { defineCommand } from "@bunli/core";
 
 import { release } from "../lib/lock.js";
-import { authedCall, readMeta, metaAlive } from "../lib/daemon/client.js";
-import { daemonFreshnessWarning } from "../lib/build-meta.js";
+import { authedCall } from "../lib/daemon/client.js";
+import { ensureDaemonForLift } from "../lib/resources/ensure.js";
 import { killLoops } from "../lib/notify-fallback.js";
 import { loadJournal, clearJournal } from "../lib/interrupted.js";
 import { sendPrompt } from "../lib/opencode-api.js";
@@ -20,19 +20,18 @@ export default defineCommand({
     name: "unsuspend" as never,
     description: "release the lock AND tell every interrupted session the user has approved continuation",
     handler: async () => {
-        // the daemon-first lift signal — with the BUILD-MISMATCH assertion
-        const meta = await readMeta();
-        if (meta && (await metaAlive(meta))) {
-            const stale = daemonFreshnessWarning(meta);
-            if (stale) {
-                console.error(stale);
-            } else {
-            const res = await authedCall({ op: "lift", mode: "unsuspend", who: "cli" });
-            if (res?.ok) {
-                console.log("hlwmi unsuspended (daemon lifted the suspension; sessions messaged)");
-                return;
+        // the CAUSAL lift (launch --adopt when the daemon died holding)
+        try {
+            const meta = await ensureDaemonForLift();
+            if (meta) {
+                const res = await authedCall({ op: "lift", mode: "unsuspend", who: "cli" });
+                if (res?.ok) {
+                    console.log("hlwmi unsuspended (daemon lifted the suspension; sessions messaged)");
+                    return;
+                }
             }
-            }
+        } catch (e) {
+            console.error(e instanceof Error ? e.message : String(e));
         }
 
         // daemon absent: the direct fallback

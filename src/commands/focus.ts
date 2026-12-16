@@ -8,30 +8,30 @@
 import { defineCommand } from "@bunli/core";
 
 import { decrement } from "../lib/lock.js";
-import { authedCall, readMeta, metaAlive } from "../lib/daemon/client.js";
-import { daemonFreshnessWarning } from "../lib/build-meta.js";
+import { authedCall } from "../lib/daemon/client.js";
+import { ensureDaemonForLift } from "../lib/resources/ensure.js";
 
 export default defineCommand({
     name: "focus" as never,
     description: "give the operator the live WM back (one refcount step) — agents stay frozen",
     handler: async () => {
-        const meta = await readMeta();
-        if (meta && (await metaAlive(meta))) {
-            const stale = daemonFreshnessWarning(meta);
-            if (stale) {
-                console.error(stale);
-            } else {
-            const res = await authedCall({ op: "decrement", who: "cli" });
-            if (res?.ok) {
-                const refcount = res.state?.refcount ?? 0;
-                if (refcount === 0) {
-                    console.log("wm unlocked for operator focus (daemon lifted the suspension)");
-                } else {
-                    console.log(`wm lock decremented — refcount ${refcount} (agents stay frozen)`);
+        // the CAUSAL decrement (launch --adopt when the daemon died holding)
+        try {
+            const meta = await ensureDaemonForLift();
+            if (meta) {
+                const res = await authedCall({ op: "decrement", who: "cli" });
+                if (res?.ok) {
+                    const refcount = res.state?.refcount ?? 0;
+                    if (refcount === 0) {
+                        console.log("wm unlocked for operator focus (daemon lifted the suspension)");
+                    } else {
+                        console.log(`wm lock decremented — refcount ${refcount} (agents stay frozen)`);
+                    }
+                    return;
                 }
-                return;
             }
-            }
+        } catch (e) {
+            console.error(e instanceof Error ? e.message : String(e));
         }
 
         // daemon absent: the direct fallback

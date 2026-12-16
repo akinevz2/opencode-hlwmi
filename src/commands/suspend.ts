@@ -20,8 +20,8 @@ import { OPERATOR_CONFIG } from "../lib/config.js";
 import { readState } from "../lib/lock.js";
 import { hc, ensureLockAttr } from "../lib/wm.js";
 import { ensureRuntimeDir } from "../lib/runtime.js";
-import { spawnDaemonDetached } from "../lib/self.js";
-import { probeSocket, readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
+import { ensureDaemon } from "../lib/resources/ensure.js";
+import { readMeta, DAEMON_SOCKET } from "../lib/daemon/client.js";
 import { dunstWarn } from "../lib/daemon/server.js";
 import { daemonFreshnessWarning } from "../lib/build-meta.js";
 import { soft } from "../lib/soft.js";
@@ -84,42 +84,20 @@ export default defineCommand({
 
         await ensureLockAttr();
 
-        // spawn the daemon implicitly — a SEPARATE binary (hlwm-daemon),
-        // detached VIA HERBSTCLIENT SPAWN (the house machinery); it binds
-        // the socket, takes the lock, tags, interrupts, journals, arms
-        const ok = await spawnDaemonDetached(process.env.USER ?? "unknown");
-        if (!ok) {
-            const line = "hlwmi: failed to spawn the suspension daemon";
+        // the CAUSAL FRESH launch: ensureDaemon spawns the daemon and
+        // awaits its readiness hook (the handshake); BUILD MISMATCH →
+        // thrown (the daemon and this binary must be the same build)
+        try {
+            const meta = await ensureDaemon({ fresh: true, operator: process.env.USER ?? "unknown" });
+            console.log(
+                `hlwmi suspended — daemon supervising (pid ${meta.pid}, socket ${DAEMON_SOCKET}, build ${meta.build?.sha ?? "unknown"})`,
+            );
+        } catch (e) {
+            const line = `hlwmi: the causal daemon launch failed: ${e instanceof Error ? e.message : String(e)}`;
             console.error(line);
             dunstWarn(line);
             process.exit(5);
         }
-
-        // IMMEDIATE feedback (the silent-8s lesson: the keybind felt dead)
-        console.log("hlwmi: suspension starting — daemon spawned, waiting for its handshake…");
-
-        // the EVENT-DRIVEN handshake: the daemon announces its readiness
-        // as a WM hook (hlwmi_daemon_ready) — the CLI awaits the hook
-        // (zero polling); the BUILD-MISMATCH assertion runs once the
-        // meta lands
-        console.log("hlwmi: waiting for the daemon handshake (hook-driven)…");
-        const ready = await getPauseResource().onceReady(15000);
-        if (!ready) {
-            const line = "hlwmi: the suspension daemon did not announce its readiness within 15s";
-            console.error(line);
-            dunstWarn(line);
-            process.exit(5);
-        }
-        const meta = await readMeta();
-        const stale = daemonFreshnessWarning(meta);
-        if (stale) {
-            console.error(stale);
-            dunstWarn(stale);
-            process.exit(6);
-        }
-        console.log(
-            `hlwmi suspended — daemon supervising (pid ${meta?.pid ?? "?"}, socket ${DAEMON_SOCKET}, build ${meta?.build?.sha ?? "unknown"})`,
-        );
     },
 });
 

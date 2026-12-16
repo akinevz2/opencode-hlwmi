@@ -20,7 +20,7 @@ const mode = argv[0] ?? "";
 
 switch (mode) {
     case "run":
-        await runDaemon(argv[1] ?? "unknown");
+        await runDaemon(argv[1] ?? "unknown", argv.includes("--adopt"));
         process.exit(0);
         break;
     case "notif-action":

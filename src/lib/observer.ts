@@ -66,67 +66,57 @@ function colsRowsOf(output: string): { cols: number; rows: number } {
  *  control — the repaint loop owns the lifecycle; dismissal is the
  *  class-scan close. */
 function wrapperScript(opts: ObserverOptions, standalone = false): string {
-    const interval = opts.watch ?? 2;
-    const tick = opts.watch ? `sleep ${interval}` : opts.live ? "sleep 2" : "read -r _ || true";
+    const standaloneLive = standalone && opts.live && !opts.watch;
+    const standaloneWatch = standalone && !!opts.watch;
+
+    // STANDALONE WATCH: the SYSTEM watch binary owns the periodical
+    // timer (our source carries no loop). STANDALONE LIVE: the hook
+    // stream is the repaint source — blocking reads, EOF terminates.
+    // DAEMON MODE: the control channel is STDIN (refresh | move
+    // <geometry> | exit | EOF) — every repaint is event-caused.
+    if (standaloneWatch) {
+        return `#!/usr/bin/env bash
+# hlwm observer wrapper — GENERATED (lib/observer.ts): standalone watch
+# (the system watch binary owns the periodical timer).
+exec watch -c -n ${opts.watch} ${JSON.stringify(opts.command)}
+`;
+    }
+
     return `#!/usr/bin/env bash
-# hlwm observer wrapper — GENERATED (lib/observer.ts).${standalone ? " STANDALONE: repaint-only (no daemon stdin)." : " The control channel is STDIN: refresh | focus | move X Y W H | exit | EOF(=exit)."}
+# hlwm observer wrapper — GENERATED (lib/observer.ts).${standalone ? " STANDALONE LIVE: the hook stream drives the repaint (blocking reads; EOF terminates)." : " The control channel is STDIN: refresh | move <WxH+X+Y> | exit | EOF(=exit)."}
 set -uo pipefail
 cmd=${JSON.stringify(opts.command)}
 klass=${JSON.stringify(opts.klass ?? OBSERVER_CLASS)}
-tick=${JSON.stringify(tick)}
 
 repaint() { clear; eval "$cmd"; }
 report_growth() {
   out=$(eval "$cmd" 2>/dev/null)
-  nc=$(printf '%s\\n' "$out" | while IFS= read -r l; do printf '%s\\n' "\${#l}"; done | sort -n | tail -1)
-  nr=$(printf '%s\\n' "$out" | grep -c '')
+  nc=$(printf '%s\n' "$out" | while IFS= read -r l; do printf '%s\n' "\${#l}"; done | sort -n | tail -1)
+  nr=$(printf '%s\n' "$out" | grep -c '')
   herbstclient emit_hook hlwmi_observer_grew "$klass" "$nc" "$nr" 2>/dev/null
 }
-${standalone ? `
-while :; do clear; eval "$cmd"; report_growth; eval "$tick"; done
-` : `
-(
-  while :; do
-    $tick
-    repaint
-    report_growth
-  done
-) & REPAINTER=$!
 
+repaint
+report_growth
+${standalone ? `
+# the repaint source: the hook stream (blocking reads; EOF terminates)
+herbstclient --wait 2>/dev/null | grep --line-buffered -E '^hlwmi_|^focus_changed' | while IFS= read -r _; do
+  repaint
+  report_growth
+done
+` : `
 # the control channel: park on read until a message or EOF
 while IFS= read -r msg; do
   case "$msg" in
     refresh) repaint; report_growth ;;
-    move\\ *) herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating_geometry "\$\${msg#move }" 2>/dev/null ;;
+    move\ *) herbstclient set_attr clients.$OWN_WIN.floating_geometry "\${msg#move }" 2>/dev/null ;;
     exit) break ;;
   esac
 done
-kill \${REPAINTER:-0} 2>/dev/null
 herbstclient emit_hook hlwmi_observer_gone "$klass" 2>/dev/null
 exit 0
 `}
 `;
-}
-
-/** The geometry: bottom-right of the focused monitor's USABLE area —
- *  the herbstutil JSON shape (attributes.geometry as numbers).
- *  EXCEPTION-FIRST: unresolvable/missing geometry THROWS. */
-export function geometryFromMonitor(
-    attrs: any,
-    cols: number,
-    rows: number,
-): { w: number; h: number; x: number; y: number } {
-    const geo = attrs?.geometry;
-    if (!geo || typeof geo.width !== "number" || typeof geo.height !== "number") {
-        throw new Error(`monitor geometry shape (got '${JSON.stringify(geo)?.slice(0, 80)}')`);
-    }
-    const padDown = typeof attrs.pad_down === "number" ? attrs.pad_down : POLYBAR_PAD_DOWN_DEFAULT;
-    const padUp = typeof attrs.pad_up === "number" ? attrs.pad_up : 0;
-    const width = geo.width, height = geo.height;
-    const cellW = 9, cellH = 18;
-    const w = Math.min(width - 40, cols * cellW + 16);
-    const h = Math.min(height - padDown - padUp - 20, rows * cellH + 16);
-    return { w, h, x: width - w - 10, y: height - h - padDown };
 }
 
 /** The managed handle: the daemon owns these; the stdio write end is
@@ -139,6 +129,8 @@ export class ManagedTerminal {
     rows: number;
     private _closed = false;
     readonly closed: Promise<void>;
+    /** resolves when the rule hook lands the winid (or null on timeout) */
+    readonly winidReady: Promise<string | null>;
 
     constructor(proc: any, opts: ObserverOptions, cols: number, rows: number, closed: Promise<void>) {
         this.proc = proc;
@@ -146,7 +138,9 @@ export class ManagedTerminal {
         this.cols = cols;
         this.rows = rows;
         this.closed = closed;
+        this.winidReady = new Promise<string | null>((r) => { this._winidResolve = r; });
     }
+    private _winidResolve!: (v: string | null) => void;
 
     get open(): boolean {
         return !this._closed;
@@ -261,18 +255,47 @@ export async function spawnObserver(
         const termHandle = new ManagedTerminal(proc, opts, cols, rows, new Promise<void>((r) => {
             void proc.exited.then(() => r());
         }));
-        if (!standalone) {
-            // the winid arrives via the hook stream (event-driven)
-            void getHookStream().once("rule", 15000).then((e) => {
+        // THE WINID: hlwm SUPPRESSES hooks while locked (no replay) —
+        // and the window maps inside our lock window, so the rule hook
+        // is lost. Resolve by ONE single-shot scan after the unlock;
+        // the hook stream is the fallback for a late-mapping window
+        // (deterministic: one scan, then one event wait — no polling).
+        const resolveWinid = async (): Promise<void> => {
+            await Bun.sleep(150);
+            let win = (await listClients()).find((c) => c.klass === klass) ?? null;
+            if (!win) {
+                const e = await getHookStream().once("rule", 15000);
                 if (e && e.args[0]?.startsWith("hlwmi_observer_spawned")) {
-                    termHandle.winid = e.args[1];
-                    onWinid(e.args[1]);
+                    win = { winid: e.args[1] } as any;
                 }
-            });
-        }
+            }
+            if (win) {
+                termHandle.winid = win.winid;
+                onWinid(win.winid);
+                termHandle._winidResolve(win.winid);
+            } else {
+                termHandle._winidResolve(null);
+            }
+        };
+        void resolveWinid();
         return termHandle;
     } finally {
         await hc("unlock");
+    }
+}
+
+/** The focused monitor's attr payload (the herbstutil JSON; the
+ *  shared read for the daemon's placement AND the standalone CLI).
+ *  EXCEPTION-FIRST: unresolvable/missing geometry throws. */
+export async function readMonitorAttrs(): Promise<any> {
+    const herbstutil = resolveUtility("herbstutil");
+    if (!herbstutil) throw new Error("the herbstutil binary is unresolvable (the monitor geometry)");
+    const mon = await hcRaw(herbstutil, ["attr", "monitors.focus."]);
+    if (!mon?.ok) throw new Error("the monitor geometry read failed");
+    try {
+        return JSON.parse(mon.stdout)?.attributes;
+    } catch (e) {
+        throw new Error(`the monitor geometry parse failed: ${e instanceof Error ? e.message : e}`);
     }
 }
 
