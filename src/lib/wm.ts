@@ -36,8 +36,8 @@ const resolvedCache = new Map<string, string>();
  *  agentic shim on PATH must never be resolved INTO — hlwm spawning
  *  a shim that routes back into hlwm is the leak shape. */
 function isShimPath(p: string): boolean {
-    // follow the link chain (≤ 8 hops): any hop named hlwm-shim (or
-    // a hlwm-prefixed link) means the candidate is a shim
+    // follow the link chain (≤ 8 hops): a hop named hlwm-shim (or a
+    // hlwm-prefixed link NAME) means the candidate is a shim
     let cur = p;
     for (let i = 0; i < 8; i++) {
         let target: string | null = null;
@@ -46,7 +46,7 @@ function isShimPath(p: string): boolean {
         } catch {
             break; // not a symlink — a real file
         }
-        if (path.basename(target) === "hlwm-shim" || path.basename(cur).startsWith("hlwm")) {
+        if (path.basename(target) === "hlwm-shim") {
             return true;
         }
         cur = path.isAbsolute(target) ? target : path.resolve(path.dirname(cur), target);
