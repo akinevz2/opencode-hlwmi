@@ -34,7 +34,7 @@ import { ordered, scanSessions } from "../probe.js";
 import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js";
 import { NotifyManager, type NotificationKey } from "../notify-manager.js";
 import { findSessionWindow } from "../notify.js";
-import { getPauseResource } from "../resources/pause.js";
+import { PauseMachine, hostPauseMachine, type PauseMachineHost } from "../resources/pause-machine.js";
 import { getHookStream } from "../resources/hooks.js";
 import { assertDaemonDependencies } from "../resources/ensure.js";
 import { spawnObserver } from "../observer.js";
@@ -64,6 +64,12 @@ export class Supervisor {
     /** the observer handles (the stdio-held terminals) */
     observers = new Map<string, any>();
     registerMonitorAttrsCache: any = null;
+    machine: PauseMachine | null = null;
+
+    /** the fold context for the machine events */
+    opCtx(): any {
+        return { operator: this.operator, machine: this.machine, sup: this };
+    }
 
     constructor(operator: string) {
         this.operator = operator;
@@ -140,8 +146,10 @@ export class Supervisor {
      *  see them; the suspension does not own them. */
     async runSuspension(): Promise<void> {
         await ensureLockAttr();
-        const pause = getPauseResource();
-        this.lockRefcount = await pause.engage(this.operator); // the pause resource: locks + announces
+        // the engage via the LOCK directly (the machine's pause:suspend
+        // message drove us here — the announcement is the machine's)
+        const { acquire } = await import("../lock.js");
+        this.lockRefcount = await acquire(this.operator);
         await hc("add", SUSPENDED_TAG).catch(() => {});
 
         const clients = await listClients();
@@ -390,20 +398,37 @@ export class Supervisor {
             }
         });
         consumer<any, void>("daemon:decrement", async ({ socket }) => {
-            // focus: ONE refcount step; lift only when it hits zero
-            const left = await getPauseResource().stepDown();
-            if (left === null || left === 0) {
-                reply(socket, { ok: true, state: { ...this.state().state!, refcount: 0 } });
-                await this.lift("focus");
-            } else {
-                this.lockRefcount = left;
-                reply(socket, this.state());
-            }
+            // FOCUS event: the machine owns the transition (refcount 0
+            // = the dynamic unlocked edge)
+            await this.machine.fire("FOCUS", this.opCtx());
+            reply(socket, this.state());
+            if (this.machine.state === "unlocked") await this.teardown();
         });
         consumer<any, void>("daemon:lift", async ({ socket, req }) => {
-            if (req.mode === "unsuspend") await this.notifyContinuation();
-            reply(socket, { ok: true });
-            await this.lift(req.mode ?? "resume");
+            // RESUME / UNSUSPEND events: the machine owns the lift (the
+            // recall + the continuation are its declared messages —
+            // the fold completes BEFORE the teardown)
+            await this.machine.fire(req.mode === "unsuspend" ? "UNSUSPEND" : "RESUME", this.opCtx());
+            reply(socket, { ok: true, state: this.state().state });
+            if (this.machine.state === "unlocked") await this.teardown();
+        });
+        consumer<any, void>("daemon:suspend", async ({ socket }) => {
+            // the SUSPEND event: the fresh suspension on the RUNNING
+            // daemon (the observer's keeper daemon engages it — no
+            // second daemon, no refusal). A failed startup releases
+            // the half-taken lock + cancels (the machine stays
+            // unlocked; the error propagates to the caller)
+            try {
+                await this.machine.fire("SUSPEND", this.opCtx());
+                reply(socket, { ok: true, state: this.state().state });
+            } catch (e) {
+                await (async () => {
+                    const { release } = await import("../lock.js");
+                    await release();
+                    this.notifications.cancelAll();
+                })();
+                throw e;
+            }
         });
         consumer<any, void>("daemon:review", async ({ socket }) => {
             // notification sync: re-show every agent-focus notification
@@ -449,34 +474,36 @@ export class Supervisor {
         }
     }
 
-    /** The lift: release the lock, kill every armed notification,
-     *  remove the socket + sidecar, exit. Runs exactly once. */
-    async lift(mode: string): Promise<void> {
+    /** The TEARDOWN (the post-lift cleanup — the machine's messages
+     *  already released + cancelled): stop the socket, sweep the
+     *  files, exit. Runs once; never inside a fold mid-message. */
+    async teardown(): Promise<void> {
         if (this.lifting) return;
         this.lifting = true;
-        await getPauseResource().lift(mode); // the pause resource: releases + announces
-        // the journal dies with the suspension
-        try {
-            const { clearJournal } = await import("../interrupted.js");
-            await clearJournal();
-        } catch (e) { soft("fail-soft", e); }
-        // cancel every managed notification AND close the dunst stack —
-        // killing the blockers alone leaves the popups on screen (the
-        // Mod-u recall fix, R1)
-        this.notifications.cancelAll();
         try {
             this.server?.stop(true);
-        } catch (e) { soft("fail-soft", e); }
+        } catch (e) {
+            soft("teardown server stop", e);
+        }
         try {
             await Bun.$`rm -f ${DAEMON_SOCKET} ${DAEMON_META}`.quiet();
-        } catch (e) { soft("fail-soft", e); }
-        console.error(`hlwm daemon: suspension lifted (${mode}); socket removed`);
+        } catch (e) {
+            soft("teardown socket/meta sweep", e);
+        }
+        console.error(`hlwm daemon: torn down (socket removed)`);
+        await Bun.sleep(60); // let the last socket replies flush
         process.exit(0);
     }
 
-    onSignal(): void {
-        // the exit/kill signal path: the daemon itself performs the lift
-        this.lift("signal").catch(() => process.exit(1));
+        onSignal(): void {
+        // the exit/kill signal path: the SIGNAL event fires the
+        // machine's recall; the teardown follows the fold
+        this.machine?.fire("SIGNAL", this.opCtx())
+            .then(() => this.teardown())
+            .catch((e) => {
+                console.error("hlwm daemon: the SIGNAL fold failed:", e);
+                this.teardown().catch(() => process.exit(1));
+            });
     }
 }
 
@@ -514,49 +541,38 @@ export async function runDaemon(operator: string, adopt = false): Promise<void> 
         // handshake — the awaiting CLI proceeds on this, not a probe)
         getHookStream().emit("hlwmi_daemon_ready", String(process.pid));
     });
-    consumer("daemon-init:suspension", async () => {
-        if (adopt) {
-            // ADOPT: supervise the existing state WITHOUT a fresh
-            // suspension — and the HANDOVER: the previous holder's
-            // orphans (its blocking notification processes) AUTO-
-            // TERMINATE; the stack is recalled; the handover announced
-            const s = await readState();
-            sup.lockRefcount = s.refcount;
+    consumer("daemon-init:machine", async () => {
+        // the machine host: instantiate FROM THE LOCK (the adopt is
+        // the initial state — a daemon born into a held lock starts
+        // engaged); the SUSPEND event is always FIRED by the CLI
+        sup.machine = await hostPauseMachine({
+            operator,
+            runSuspension: () => sup.runSuspension(),
+            notifyContinuation: () => sup.notifyContinuation(),
+            notifications: sup.notifications,
+            onLifted: (mode) => console.error(`hlwm daemon: the machine lifted (${mode})`),
+        });
+        const s = await readState();
+        sup.lockRefcount = s.refcount;
+        if (s.locked) {
+            // the HANDOVER: the previous holder's orphans auto-terminate
             Bun.spawnSync(["dunstctl", "close-all"]);
             Bun.spawnSync(["bash", "-c", "pkill -f 'dunstify-callback.*notif-action' 2>/dev/null || true"]);
             getHookStream().emit("hlwmi_handover", String(process.pid), s.raw || "unlocked");
             console.error(`hlwm daemon: adopted (refcount ${s.refcount}) — holders auto-terminated, stack recalled`);
-            return;
-        }
-        try {
-            await sup.runSuspension();
-        } catch (e) {
-            const line = `hlwm daemon: suspension startup failed: ${e instanceof Error ? e.message : String(e)}`;
-            console.error(line);
-            dunstWarn(line);
-            await sup.lift("startup-failure").catch(() => process.exit(1));
         }
     });
 
     // the declared sequence — the structure is the data
-    const steps = ["daemon-init:deps", "daemon-init:bind", "daemon-init:meta", "daemon-init:ready", "daemon-init:suspension"];
+    const steps = ["daemon-init:deps", "daemon-init:bind", "daemon-init:meta", "daemon-init:machine", "daemon-init:ready"];
     for (const step of steps) {
         await dispatch(step, { sup, operator, adopt });
     }
 
-    // the keep-alive + the event wiring (ZERO polling): the hook
-    // stream child + the listen server hold the event loop alive; the
-    // notification machinery is pure callbacks; the pause resource
-    // announces every transition as a WM hook any process can react to
-    const pause = getPauseResource();
-    pause.onEngaged(({ operator, refcount }) => {
-        console.error(`hlwm daemon: pause engaged (${operator}, refcount ${refcount})`);
-    });
-    pause.onLifted(({ mode }) => {
-        console.error(`hlwm daemon: pause lifted event (${mode})`);
-    });
-    console.error(`hlwm daemon: event wiring done — hook stream + ${sup.notifications.list().length} notification(s) managed`);
-
+    // the keep-alive: the hook stream child + the listen server are
+    // the event loop's residents (zero polling — the wiring is all
+    // subscriptions: the notification manager callbacks + the
+    // observer hooks + the machine state listeners)
     // stay alive until lift/signal; the stream child + the listen
     // server are the event loop's residents
     await new Promise(() => {});
