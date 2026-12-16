@@ -1,9 +1,11 @@
 {
   "name": "hlwm",
-  "version": "0.2.1",
+  "version": "0.3.0-beta.1",
   "description": "Operator-priority API gateway for herbstluftwm: wraps the allowed WM tooling, enrolls compile-time completions, and carries the agent suspend/resume lock.",
   "type": "module",
-  "bin": { "hlwm": "./dist/hlwm" },
+  "bin": {
+    "hlwm": "./dist/hlwm"
+  },
   "scripts": {
     "build": "bunli build && { [ -f dist/index ] && mv dist/index dist/hlwm; }; { [ -f dist/index.map ] && mv dist/index.map dist/hlwm.map; }; rm -f hlwm hlwm.map",
     "completions": "bun src/scripts/witness.ts"
