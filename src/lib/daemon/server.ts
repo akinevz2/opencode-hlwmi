@@ -35,6 +35,11 @@ import { interruptSession, sendSynthetic, sendPrompt } from "../opencode-api.js"
 import { NotifyManager, type NotificationKey } from "../notify-manager.js";
 import { findSessionWindow } from "../notify.js";
 import { PauseMachine, hostPauseMachine, type PauseMachineHost } from "../resources/pause-machine.js";
+import { consumer, dispatch, hasConsumer } from "../resources/handlers.js";
+import { assertDaemonDependencies } from "../resources/ensure.js";
+
+/** the socket ops reachable WITHOUT the delegation token */
+const AUTHFREE = new Set(["daemon:ping", "daemon:auth", "daemon:status"]);
 import { getHookStream } from "../resources/hooks.js";
 import { assertDaemonDependencies } from "../resources/ensure.js";
 import { spawnObserver } from "../observer.js";

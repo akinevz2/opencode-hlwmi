@@ -1,0 +1,25 @@
+[0m
+> build · glm-5.3-flash
+[0m→ [0mRead . 
+[0m✱ [0mGlob "lib/resources/*.ts" [90m0 matches[0m
+> build · glm-5.3-flash
+The `lib/resources/` path doesn't exist at the repo root — let me look at the actual layout and the docs before assuming.
+[0m→ [0mRead RIGOR.md 
+[0m✱ [0mGlob "src/**/*.ts" [90m40 matches[0m
+> build · glm-5.3-flash
+Found them under `src/lib/resources/`. Let me read all six modules plus the spec and related gates.
+[0m→ [0mRead src/lib/resources/pause-machine.ts 
+[0m→ [0mRead src/lib/resources/handlers.ts 
+[0m→ [0mRead src/lib/resources/pause.ts 
+[0m→ [0mRead src/lib/resources/ensure.ts 
+[0m→ [0mRead src/lib/resources/hooks.ts 
+[0m→ [0mRead src/lib/resources/monoid.ts 
+> build · glm-5.3-flash
+Now the consumers of this machinery — socket ops, CLI verbs, lock, and the lint/witness gates:
+[0m→ [0mRead src/lib/daemon/server.ts 
+[0m✱ [0mGrep "consumer\(|dispatch\(|hasConsumer|bindMessages|registeredNames" [90min src · 25 matches[0m
+> build · glm-5.3-flash
+Already spotting something suspicious — `daemon:suspend` appears to be registered **twice** in `registerConsumers()`. Let me verify the supporting machinery: lock semantics, who uses these resources, the lint/witness gates, and tests.
+[0m✱ [0mGrep "AUTHFREE|getPauseResource|onceLifted|onceReady|ensureDaemonForLift|machine\.fire|hostPauseMachine|announceRefusal" [90min src · 21 matches[0m
+[0m→ [0mRead src/lib/lock.ts 
+[0m✱ [0mGlob "{scripts,tests}/**/*" [90m6 matches[0m
