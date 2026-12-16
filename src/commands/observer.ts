@@ -12,7 +12,7 @@
 
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
-import { ManagedTerminal, OBSERVER_CLASS } from "../lib/observer.js";
+import { spawnObserver, OBSERVER_CLASS } from "../lib/observer.js";
 import { readMeta, metaAlive, authedCall } from "../lib/daemon/client.js";
 
 export default defineCommand({
@@ -63,9 +63,9 @@ export default defineCommand({
             console.error("observer: the daemon refused/failed — falling back to the standalone spawn");
         }
 
-        // the standalone fallback (no daemon): spawn directly; the
-        // handle dies with this CLI — the toggle's liveness then
-        // degrades to the window-class scan
+        // the standalone fallback (no daemon): spawn directly — the
+        // wrapper is repaint-only (no stdin control); dismissal is
+        // the class-scan close
         if (flags.toggle) {
             const closed = await ManagedTerminal.closeByClass(OBSERVER_CLASS);
             if (closed) {
@@ -77,18 +77,18 @@ export default defineCommand({
             console.log(`observer: none open — spawning (class scan: ${seen})`);
         }
 
-        const term = await ManagedTerminal.spawn({
+        const term = await spawnObserver({
             command: flags.command,
             distracting: flags.distracting,
             tiling: flags.tiling,
             live: flags.live,
             watch: flags.watch,
-        });
+        }, null, () => {}, true);
         console.log(
             `observer: spawned standalone (${flags.command}${flags.live ? ", live" : ""}` +
                 `${flags.watch ? `, watch ${flags.watch}s` : ""}` +
                 `${flags.distracting ? ", distracting" : ""}` +
-                `${flags.tiling ? ", tiling" : ", floating bottom-right"})`,
+                `${flags.tiling ? ", tiling" : ", floating"})`,
         );
         void term;
     },

@@ -62,12 +62,13 @@ function colsRowsOf(output: string): { cols: number; rows: number } {
  *  `read` parks the process until a message or EOF arrives). The
  *  repaint tick (watch/live) is the wrapper's own cycle; growth is
  *  reported to the daemon via emit_hook (the daemon answers with
- *  "move"). */
-function wrapperScript(opts: ObserverOptions): string {
+ *  "move"). STANDALONE mode (no daemon holds the pipe): no stdin
+ *  control — the repaint loop owns the lifecycle; dismissal is the
+ *  class-scan close. */
+function wrapperScript(opts: ObserverOptions, standalone = false): string {
     const interval = opts.watch ?? 2;
     return `#!/usr/bin/env bash
-# hlwm observer wrapper — GENERATED (lib/observer.ts). The control
-# channel is STDIN: refresh | focus | move X Y W H | exit | EOF(=exit).
+# hlwm observer wrapper — GENERATED (lib/observer.ts).${standalone ? " STANDALONE: repaint-only (no daemon stdin)." : " The control channel is STDIN: refresh | focus | move X Y W H | exit | EOF(=exit)."}
 set -uo pipefail
 cmd=${JSON.stringify(opts.command)}
 klass=${JSON.stringify(opts.klass ?? OBSERVER_CLASS)}
@@ -80,37 +81,29 @@ report_growth() {
   nr=$(printf '%s\\n' "$out" | grep -c '')
   herbstclient emit_hook hlwmi_observer_grew "$klass" "$nc" "$nr" 2>/dev/null
 }
-do_focus() {
-  w=$(herbstclient attr clients.focus.winid 2>/dev/null)
-  : # focus is the daemon's call (it knows the winid from the rule hook)
-}
-on_move() {
-  # move <x> <y> <w> <h> — herbstclient directly
-  herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating true 2>/dev/null
-  herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating_geometry "$3x$4+$1+$2" 2>/dev/null
-}
-
-repaint
-${opts.live || opts.watch ? `(
+${standalone ? `
+while :; do clear; eval "$cmd"; report_growth; $tick; done
+` : `
+(
   while :; do
     $tick
     repaint
     report_growth
   done
 ) & REPAINTER=$!
-` : ""}
+
 # the control channel: park on read until a message or EOF
 while IFS= read -r msg; do
   case "$msg" in
     refresh) repaint; report_growth ;;
-    focus) do_focus ;;
-    move\\ *) on_move \$\${msg#move } ;;
+    move\\ *) herbstclient set_attr clients.$HLWMI_OBSERVER_WIN.floating_geometry "\$\${msg#move }" 2>/dev/null ;;
     exit) break ;;
   esac
 done
 kill \${REPAINTER:-0} 2>/dev/null
 herbstclient emit_hook hlwmi_observer_gone "$klass" 2>/dev/null
 exit 0
+`}
 `;
 }
 
@@ -227,14 +220,17 @@ export interface ObserverSpawnContext {
 
 /** The daemon-side spawn: rule (the spawn hook carries the winid) →
  *  spawn with a PIPE stdin → the handle. The winid arrives via the
- *  hook stream (the manager subscribes). */
+ *  hook stream (the manager subscribes). STANDALONE (no daemon): the
+ *  wrapper is repaint-only (stdin /dev/null) — placement is the
+ *  rule's floating default; dismissal is the class-scan close. */
 export async function spawnObserver(
     opts: ObserverOptions,
     monitorAttrs: any,
     onWinid: (winid: string) => void,
+    standalone = false,
 ): Promise<ManagedTerminal> {
     await ensureRuntimeDir();
-    ensureLockAttr().catch(() => {});
+    ensureLockAttr().catch((e) => soft("observer lock attr ensure", e));
     const klass = opts.klass ?? OBSERVER_CLASS;
     const wrapper = runtimeFile(`observer.${klass}.${Date.now()}.sh`);
 
@@ -243,7 +239,7 @@ export async function spawnObserver(
     const out = await new Response(probe.stdout).text();
     const { cols, rows } = colsRowsOf(out);
 
-    await Bun.write(wrapper, wrapperScript(opts));
+    await Bun.write(wrapper, wrapperScript(opts, standalone));
     await Bun.$`chmod 755 ${wrapper}`.quiet();
 
     // the spawn rule: the hook announces the winid on the stream
@@ -257,20 +253,22 @@ export async function spawnObserver(
         const term = (await resolveTerminal()) ?? "alacritty";
         recordCall(term, ["--class", klass, "-e", "bash", wrapper]);
         const proc = Bun.spawn([term, "--class", klass, "-e", "bash", wrapper], {
-            stdin: "pipe",
+            stdin: standalone ? "ignore" : "pipe",
             stdout: "ignore",
             stderr: "ignore",
         });
         const termHandle = new ManagedTerminal(proc, opts, cols, rows, new Promise<void>((r) => {
             void proc.exited.then(() => r());
         }));
-        // the winid arrives via the hook stream (event-driven)
-        void getHookStream().once("rule", 15000).then((e) => {
-            if (e && e.args[0]?.startsWith("hlwmi_observer_spawned")) {
-                termHandle.winid = e.args[1];
-                onWinid(e.args[1]);
-            }
-        });
+        if (!standalone) {
+            // the winid arrives via the hook stream (event-driven)
+            void getHookStream().once("rule", 15000).then((e) => {
+                if (e && e.args[0]?.startsWith("hlwmi_observer_spawned")) {
+                    termHandle.winid = e.args[1];
+                    onWinid(e.args[1]);
+                }
+            });
+        }
         return termHandle;
     } finally {
         await hc("unlock");
