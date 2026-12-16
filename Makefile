@@ -33,7 +33,10 @@ completions:
 check-witness:
 	bun scripts/witness.ts check
 
-build: check-witness
+lint:
+	bun scripts/lint-invariants.ts
+
+build: check-witness lint
 	@bun run build
 
 install:

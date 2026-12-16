@@ -5,12 +5,80 @@
 // instead of throwing. The 5-second timeout is the dots convention —
 // a hung WM may never wedge the CLI.
 //
+// RECURSION INVARIANT (compile-time linted — scripts/lint-invariants.ts):
+// the wrapped utilities are NEVER spawned through PATH-resolved bare
+// names. If an agentic-session shim named `herbstclient` ever sat on
+// this process's PATH, a bare-name spawn would route back into hlwm —
+// the exact loop shape of the 2026-12-16 CPU leak. Every utility
+// spawn goes through resolveUtility(): absolute candidate paths
+// first, `command -v` fallback once, cached.
+//
 // Single-value reads go straight to herbstclient (the AGENTS.md rule);
 // no hardcoded WM-reported values.
 
 import { recordCall } from "./trace.js";
+import { readlinkSync } from "node:fs";
 
+/** The lock attribute (see LOCK_ATTR note below). */
 export const HERBSTCLIENT = "herbstclient";
+
+/** The absolute-path resolution table — the ONLY legal way hlwmi
+ *  spawns a wrapped utility (the lint forbids bare-name argv). */
+const UTILITY_CANDIDATES: Record<string, string[]> = {
+    herbstclient: ["/usr/bin/herbstclient", "/bin/herbstclient"],
+    herbstutil: [`${process.env.HOME}/.bun/bin/herbstutil`, "/usr/local/bin/herbstutil"],
+    herbctl: [`${process.env.HOME}/.local/bin/herbctl`],
+};
+
+const resolvedCache = new Map<string, string>();
+
+/** Is this candidate a SHIM (a link into the hlwm shim set)? An
+ *  agentic shim on PATH must never be resolved INTO — hlwm spawning
+ *  a shim that routes back into hlwm is the leak shape. */
+function isShimPath(p: string): boolean {
+    // follow the link chain (≤ 8 hops): any hop named hlwm-shim (or
+    // a hlwm-prefixed link) means the candidate is a shim
+    let cur = p;
+    for (let i = 0; i < 8; i++) {
+        let target: string | null = null;
+        try {
+            target = readlinkSync(cur);
+        } catch {
+            break; // not a symlink — a real file
+        }
+        if (path.basename(target) === "hlwm-shim" || path.basename(cur).startsWith("hlwm")) {
+            return true;
+        }
+        cur = path.isAbsolute(target) ? target : path.resolve(path.dirname(cur), target);
+    }
+    return false;
+}
+
+/** Resolve a wrapped utility to an ABSOLUTE path (candidates first —
+ *  SHIM CANDIDATES ARE SKIPPED — then one `command -v`, also
+ *  shim-skipped; cached). Never returns a bare name or a shim. */
+export function resolveUtility(name: string): string | null {
+    const cached = resolvedCache.get(name);
+    if (cached) return cached;
+    for (const candidate of UTILITY_CANDIDATES[name] ?? []) {
+        try {
+            if (Bun.file(candidate).exists() && !isShimPath(candidate)) {
+                resolvedCache.set(name, candidate);
+                return candidate;
+            }
+        } catch { /* try the next */ }
+    }
+    // one-shot fallback (the toolchain may live elsewhere)
+    const proc = Bun.spawnSync(["bash", "-c", `command -v ${name} 2>/dev/null`], {
+        stdout: "pipe", stderr: "ignore", stdin: "ignore",
+    });
+    const out = proc.stdout.toString().trim();
+    if (proc.exitCode === 0 && out.startsWith("/") && !isShimPath(out)) {
+        resolvedCache.set(name, out);
+        return out;
+    }
+    return null;
+}
 
 /** The WM attribute carrying the agent lock (single source of truth
  *  in the WM itself). This hlwm build has no `my` object, so the
@@ -26,7 +94,8 @@ export interface HcResult {
 }
 
 export async function hc(...args: string[]): Promise<HcResult | null> {
-    return hcRaw(HERBSTCLIENT, args);
+    const bin = resolveUtility(HERBSTCLIENT) ?? HERBSTCLIENT;
+    return hcRaw(bin, args);
 }
 
 export async function hcRaw(

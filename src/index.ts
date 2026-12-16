@@ -14,6 +14,7 @@ import { name, version, description } from "../package.json" with { type: "json"
 
 import { isAllowedUtility, allowedNames } from "./lib/config.js";
 import { guardSuspended, isExempt } from "./lib/guard.js";
+import { resolveUtility } from "./lib/wm.js";
 import { runDaemon } from "./lib/daemon/server.js";
 import { notifActionHandler } from "./commands/notif-action.js";
 import { ALLOWED_API } from "./lib/config.js";
@@ -71,6 +72,19 @@ if (verb === "--version" || verb === "-v") {
     process.exit(0);
 }
 
+// THE RECURSION GUARD: hlwm marks every process tree it spawns that
+// could re-enter hlwm (the notification machinery, the daemon). If
+// such a descendant tries to come back through the WRAP path
+// (`hlwm <utility> ...`), that is a loop — refuse hard (exit 2). The
+// operator verbs and the hidden internals stay reachable (the
+// machinery needs them); only the utility exec is cut.
+if (process.env.HLWMI_INNER === "1" && verb !== undefined && !isExempt(verb)) {
+    console.error(
+        `hlwmi: recursion guard — an hlwm-spawned process attempted 'hlwm ${argvText}' through the wrap path; refusing (a loop cannot be allowed)`,
+    );
+    process.exit(2);
+}
+
 // the gate (§2): while the lock is held, exit nonzero with the exact
 // sentence — help/version stay exempt
 if (!isExempt(verb)) {
@@ -112,8 +126,20 @@ if (verb === undefined || verb === "help") {
     process.exit(0);
 }
 
-// exec the real utility — args pass through untouched
-const proc = Bun.spawn([utility!.path, ...argv.slice(1)], {
+// exec the real utility — args pass through untouched. The config
+// path is honored only when ABSOLUTE; a bare name resolves through
+// resolveUtility (shim-skipping, absolute-only) — a bare config path
+// plus a deployed shim would otherwise loop (the leak shape).
+const utilityBin = utility!.path.startsWith("/")
+    ? utility!.path
+    : resolveUtility(utility!.name);
+if (!utilityBin || !utilityBin.startsWith("/")) {
+    console.error(
+        `hlwmi: cannot resolve an absolute binary for '${utility!.name}' (a shim on PATH is skipped by design) — set the absolute path in src/config/allowed-api.json`,
+    );
+    process.exit(2);
+}
+const proc = Bun.spawn([utilityBin, ...argv.slice(1)], {
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

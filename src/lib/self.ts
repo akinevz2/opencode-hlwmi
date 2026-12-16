@@ -17,7 +17,9 @@ export function selfCommand(extraArgs: string[]): { file: string; args: string[]
     return { file: "hlwm", args: extraArgs };
 }
 
-/** Spawn `hlwm ...` detached (fire and forget, never wedges the caller). */
+/** Spawn `hlwm ...` detached (fire and forget, never wedges the caller).
+ *  The child is marked HLWMI_INNER=1 — the recursion guard in the
+ *  gateway cuts any attempt to come back through the wrap path. */
 export function spawnSelfDetached(extraArgs: string[]): boolean {
     const { file, args } = selfCommand(extraArgs);
     recordCall(file, args);
@@ -26,6 +28,7 @@ export function spawnSelfDetached(extraArgs: string[]): boolean {
             stdout: "ignore",
             stderr: "ignore",
             stdin: "ignore",
+            env: { ...process.env, HLWMI_INNER: "1" },
         });
         if (proc.pid <= 0) return false;
         proc.unref?.();
