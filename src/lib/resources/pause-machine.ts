@@ -25,7 +25,7 @@ import { bindMessages, guard, type Op } from "./monoid.js";
 import { getHookStream } from "./hooks.js";
 import { ResolutionError } from "../soft.js";
 
-export type PauseState = "unlocked" | "engaged" | "focused";
+export type PauseState = "unlocked" | "engaged"; // (F7: the focused state deleted — the refcount semantics live in the WM attr)
 export type PauseEvent = "SUSPEND" | "FOCUS" | "RESUME" | "UNSUSPEND" | "SIGNAL";
 
 export interface PauseContext {
@@ -62,18 +62,13 @@ interface Transition {
 const TRANSITIONS: Record<string, Transition> = {
     "unlocked:SUSPEND": { messages: ["pause:suspend"], next: "engaged" },
     "engaged:SUSPEND": { messages: ["pause:refuse"], next: "engaged" },
-    "focused:SUSPEND": { messages: ["pause:refuse"], next: "focused" },
-    "engaged:FOCUS": { messages: ["pause:focus"], next: "engaged" },
-    "focused:FOCUS": { messages: ["pause:focus"], next: "focused" },
     "unlocked:FOCUS": { messages: [], next: "unlocked" },
+    "engaged:FOCUS": { messages: ["pause:focus"], next: "engaged" },
     "unlocked:RESUME": { messages: [], next: "unlocked" },
     "engaged:RESUME": { messages: ["pause:recall"], next: "unlocked" },
-    "focused:RESUME": { messages: ["pause:recall"], next: "unlocked" },
     "unlocked:UNSUSPEND": { messages: [], next: "unlocked" },
     "engaged:UNSUSPEND": { messages: ["pause:recall", "pause:continuation"], next: "unlocked" },
-    "focused:UNSUSPEND": { messages: ["pause:recall", "pause:continuation"], next: "unlocked" },
     "engaged:SIGNAL": { messages: ["pause:recall"], next: "unlocked" },
-    "focused:SIGNAL": { messages: ["pause:recall"], next: "unlocked" },
     "unlocked:SIGNAL": { messages: [], next: "unlocked" },
 };
 
@@ -110,10 +105,14 @@ export class PauseMachine {
             }
             void await dispatch(name, foldCtx); // a message error propagates (the fold throws)
         }
-        const before = this.state;
-        if (this.state === before && transition.next !== before) {
-            this.transitionTo(transition.next, event);
-        }
+        // the POST-FOLD RE-DERIVATION (F3/F5): the LOCK is the single
+        // source of truth — the machine's state is re-asserted from it
+        // after every fold (a partial fold can never desync the machine
+        // from the WM: the next read is the truth)
+        const { readState } = await import("../lock.js");
+        const truth = await readState();
+        const derived: PauseState = truth.locked ? "engaged" : "unlocked";
+        this.transitionTo(derived, event);
         return this.state;
     }
 
@@ -177,9 +176,11 @@ export function bindPauseMessages(
     const stepDown: Op<PauseOpCtx> = async (ctx) => {
         const left = await lock.stepDown();
         if (left === 0) {
-            // the DYNAMIC edge: refcount 0 = unlocked (the fold
-            // performs the transition; the static `next` is overridden)
+            // the DYNAMIC edge: refcount 0 = unlocked — the FULL lift
+            // sequence (F2: the notifications retire HERE too — the
+            // R1 guard runs on every lifted edge)
             await lock.release();
+            sup.notifications.cancelAll();
             ctx.machine.transitionTo("unlocked", ctx.event);
         }
         return ctx;

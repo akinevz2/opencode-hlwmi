@@ -51,7 +51,7 @@ export default defineCommand({
                 if (s.interrupted.length) {
                     console.log("interrupted sessions:");
                     for (const e of s.interrupted) {
-                        console.log(`  ${e.sessionID}  ${e.title}${e.halted ? "  [halted — no auto-continue]" : ""}`);
+                        console.log(`  ${e.wid}  ${e.title}${e.halted ? "  [halted — no auto-continue]" : ""}`);
                     }
                 } else {
                     console.log("interrupted sessions: (none)");
@@ -94,7 +94,7 @@ export default defineCommand({
         if (journal.length) {
             console.log("interrupted sessions:");
             for (const e of journal) {
-                console.log(`  ${e.sessionID}  ${e.title}${e.halted ? "  [halted — no auto-continue]" : ""}`);
+                console.log(`  ${e.wid}  ${e.title}${e.halted ? "  [halted — no auto-continue]" : ""}`);
             }
         } else {
             console.log("interrupted sessions: (none)");

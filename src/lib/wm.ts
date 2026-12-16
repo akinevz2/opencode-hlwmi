@@ -101,7 +101,10 @@ export interface HcResult {
 }
 
 export async function hc(...args: string[]): Promise<HcResult | null> {
-    const bin = resolveUtility(HERBSTCLIENT) ?? HERBSTCLIENT;
+    // I2: NO bare-name fallback — a PATH-resolved herbstclient could be
+    // an agentic shim (the recursion shape). Unresolvable = THROW.
+    const bin = resolveUtility(HERBSTCLIENT);
+    if (!bin) throw new Error("the herbstclient binary is unresolvable (the WM is unreachable)");
     return hcRaw(bin, args);
 }
 

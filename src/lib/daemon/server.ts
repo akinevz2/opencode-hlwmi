@@ -37,11 +37,15 @@ import { findSessionWindow } from "../notify.js";
 import { PauseMachine, hostPauseMachine, type PauseMachineHost } from "../resources/pause-machine.js";
 import { consumer, dispatch, hasConsumer } from "../resources/handlers.js";
 import { assertDaemonDependencies } from "../resources/ensure.js";
+import { SessionClient } from "../resources/session-client.js";
+import { filterClients, type ClientPredicate } from "../resources/predicates.js";
 
 /** the socket ops reachable WITHOUT the delegation token */
 const AUTHFREE = new Set(["daemon:ping", "daemon:auth", "daemon:status"]);
 import { getHookStream } from "../resources/hooks.js";
 import { assertDaemonDependencies } from "../resources/ensure.js";
+import { SessionClient } from "../resources/session-client.js";
+import { filterClients, type ClientPredicate } from "../resources/predicates.js";
 import { spawnObserver } from "../observer.js";
 import { SUSPENDED_TAG } from "../../commands/suspend.js";
 import { soft } from "../soft.js";
@@ -91,8 +95,8 @@ export class Supervisor {
         this.registerConsumers();
         this.notifications.onExpired = (key) => {
             // do not re-arm a session whose notification was retired
-            if (key.kind === "session" && !this.journal.some((e) => e.sessionID === key.sessionID)) return;
-            this.arm(key, this.journal.find((e) => e.sessionID === key.sessionID)?.title ?? "");
+            if (key.kind === "session" && !this.journal.some((e) => e.wid === key.sessionID)) return;
+            this.arm(key, this.journal.find((e) => e.wid === key.sessionID)?.title ?? "");
         };
     }
 
@@ -149,42 +153,45 @@ export class Supervisor {
      *  not interrupted, not messaged, not notified — there is no
      *  terminal to bring to the foreground and the operator cannot
      *  see them; the suspension does not own them. */
-    async runSuspension(): Promise<void> {
+    /** the suspension startup: the WINDOW-FIRST sequence. The
+     *  candidates are SessionClients (a session without a window is
+     *  not in the universe — the constructor is the filter); the
+     *  ...predicates varargs (tail-position, default empty) remove
+     *  the untouchables one at a time, with the mutation trace
+     *  printed. The ops go through the client's METHODS (the verified
+     *  session id is the resource's attribute, never a call-site
+     *  string). */
+    async runSuspension(...predicates: ClientPredicate[]): Promise<void> {
         await ensureLockAttr();
-        // the engage via the LOCK directly (the machine's pause:suspend
-        // message drove us here — the announcement is the machine's)
-        const { acquire } = await import("../lock.js");
-        this.lockRefcount = await acquire(this.operator);
-        await hc("add", SUSPENDED_TAG).catch(() => {});
+        this.lockRefcount = await (await import("../lock.js")).acquire(this.operator);
+        await hc("add", SUSPENDED_TAG).catch((e) => soft("the suspended tag add", e));
 
-        const clients = await listClients();
-        const running = ordered((await scanSessions()).filter((s) => s.running));
-        const targets = running.filter((s) => matchWindowForTitle(clients, s.title) !== null);
-        const skipped = running.filter((s) => matchWindowForTitle(clients, s.title) === null);
-        for (const s of skipped) {
-            console.error(`hlwm daemon: skipping session ${s.id} (${s.title}) — no terminal window on any tag`);
+        const candidates = await SessionClient.all();
+        const targets = await filterClients(candidates, ...predicates);
+        const skipped = candidates.filter((c) => !targets.includes(c));
+        for (const c of skipped) {
+            console.error(`hlwm daemon: skipping ${c.wid} (${c.title()}) — filtered by the predicate arguments`);
         }
 
-        for (const s of targets) {
-            // VERIFIED (R8): a failed interrupt is a loud error — the
-            // suspension must not pretend it paused someone
-            const interrupted = await interruptSession(s.id);
+        for (const c of targets) {
+            const interrupted = await c.interrupt();
             if (!interrupted) {
-                console.error(`hlwm daemon: the interrupt of ${s.id} FAILED — the session was not paused`);
+                console.error(`hlwm daemon: the interrupt of ${c.wid} FAILED — the session was not paused`);
             }
-            const messaged = await sendSynthetic(s.id, "hlwm api interface was just paused by the user to perform intervention");
+            const messaged = await c.message("hlwm api interface was just paused by the user to perform intervention");
             if (!messaged) {
-                soft(`the pause message to ${s.id} failed`, "rejected by the api");
+                soft(`the pause message to ${c.wid} failed`, "rejected by the api");
             }
         }
-        this.journal = targets.map((s) => ({
-            sessionID: s.id, title: s.title, interruptedAt: Date.now(), halted: false,
+        this.journal = targets.map((c) => ({
+            sessionID: c.wid, title: c.title(), interruptedAt: Date.now(), halted: false,
         }));
+        void (async () => { try { await (await import("../interrupted.js")).saveJournal(this.journal); } catch (e) { soft("the journal mirror", e); } })(); // the crash-safe mirror
 
         // IN ORDER, one persistent notification per WINDOW-BACKED
         // session, then the engage notification — the state machine is
-        // THIS process
-        for (const s of targets) this.arm({ kind: "session", sessionID: s.id }, s.title);
+        // THIS process (the notification key = the WID)
+        for (const c of targets) this.arm({ kind: "session", sessionID: c.wid }, c.title());
         this.arm({ kind: "engage", sessionID: "" }, "");
     }
 
@@ -255,7 +262,7 @@ export class Supervisor {
     async dispatchAction(key: NotificationKey, item: string): Promise<void> {
         const sessionID = key.sessionID;
         const entry = this.notifications.get(key);
-        const j = this.journal.find((e) => e.sessionID === sessionID);
+        const j = this.journal.find((e) => e.wid === sessionID);
         // the session's identity: the armed handle's title or the
         // journal — neither is allowed to silently become ""
         const title = entry?.title ?? j?.title;
@@ -289,7 +296,7 @@ export class Supervisor {
                 if (!j) throw new Error(`cannot resume ${sessionID}: no journal entry`);
                 const sent = await sendPrompt(sessionID, "user has approved continuation");
                 if (!sent) throw new Error(`the continuation prompt to ${sessionID} was rejected`);
-                this.journal = this.journal.filter((e) => e.sessionID !== sessionID);
+                this.journal = this.journal.filter((e) => e.wid !== sessionID);
                 await mirrorJournal(this);
                 this.notifications.get(key)?.cancel();
                 return;
@@ -297,7 +304,7 @@ export class Supervisor {
             case "review": {
                 // no resume, no re-locking: re-show every notification
                 for (const e of this.journal) {
-                    if (e.sessionID !== sessionID) this.arm({ kind: "session", sessionID: e.sessionID }, e.title);
+                    if (e.wid !== sessionID) this.arm({ kind: "session", sessionID: e.wid }, e.title);
                 }
                 break;
             }
@@ -435,20 +442,23 @@ export class Supervisor {
         });
         consumer<any, void>("daemon:review", async ({ socket }) => {
             // notification sync: re-show every agent-focus notification
-            for (const e of this.journal) this.arm({ kind: "session", sessionID: e.sessionID }, e.title);
+            for (const e of this.journal) this.arm({ kind: "session", sessionID: e.wid }, e.title);
             this.arm({ kind: "engage", sessionID: "" }, "");
             reply(socket, { ok: true, state: this.state().state });
         });
     }
 
+    /** the state view — the LOCK IS READ LIVE (F6: a hardcoded
+     *  locked:true lied the moment the daemon hosted an unlocked
+     *  machine; the refcount is the lock's, never a stale field) */
     state(): DaemonResponse {
         return {
             ok: true,
             alive: true,
             ready: !this.lifting,
             state: {
-                locked: true,
-                owner: `operator:${this.operator}`,
+                locked: this.machine?.state === "engaged",
+                owner: this.machine?.state === "engaged" ? `operator:${this.operator}` : "",
                 username: this.operator,
                 refcount: this.lockRefcount,
                 startedAt: this.startedAt,
@@ -469,12 +479,17 @@ export class Supervisor {
                 .map((c) => c.title.toLowerCase()),
         );
         for (const e of this.journal) {
-            if (parkedTitles.has(e.title.toLowerCase())) {
-                console.error(`skip ${e.sessionID} (${e.title}) — parked on tag '${SUSPENDED_TAG}'`);
+            const client = await SessionClient.fromWid(e.wid).catch(() => null);
+            if (!client) {
+                console.error(`skip ${e.wid} (${e.title}) — the window is gone`);
                 continue;
             }
-            const sent = await sendPrompt(e.sessionID, "user has approved continuation");
-            if (!sent) soft(`the continuation prompt to ${e.sessionID} failed`, "rejected by the api");
+            if (parkedTitles.has(e.title.toLowerCase())) {
+                console.error(`skip ${e.wid} (${e.title}) — parked on tag '${SUSPENDED_TAG}'`);
+                continue;
+            }
+            const sent = await client.prompt("user has approved continuation");
+            if (!sent) soft(`the continuation prompt to ${e.wid} failed`, "rejected by the api");
         }
     }
 
@@ -491,6 +506,8 @@ export class Supervisor {
         }
         try {
             await Bun.$`rm -f ${DAEMON_SOCKET} ${DAEMON_META}`.quiet();
+            const { clearJournal } = await import("../interrupted.js");
+            await clearJournal(); // F4: the journal dies with the suspension
         } catch (e) {
             soft("teardown socket/meta sweep", e);
         }
@@ -568,7 +585,7 @@ export async function runDaemon(operator: string, adopt = false): Promise<void> 
     });
 
     // the declared sequence — the structure is the data
-    const steps = ["daemon-init:deps", "daemon-init:bind", "daemon-init:meta", "daemon-init:machine", "daemon-init:ready"];
+    const steps = ["daemon-init:deps", "daemon-init:machine", "daemon-init:bind", "daemon-init:meta", "daemon-init:ready"]; // F9: the machine before the socket
     for (const step of steps) {
         void await dispatch(step, { sup, operator, adopt }); // a step failure THROWS through
     }

@@ -49,21 +49,6 @@ function* walk(dir: string): Generator<string> {
 const failures: string[] = [];
 let checked = 0;
 
-function* walk(dir: string): Generator<string> {
-    for (const entry of readdirSync(dir)) {
-        const full = path.join(dir, entry);
-        const st = statSync(full);
-        if (st.isDirectory()) {
-            if (entry === "node_modules" || entry === "dist" || entry === ".git") continue;
-            yield* walk(full);
-        } else if (/\.(ts|js)$/.test(entry) && !/\.(test|spec)\.ts$/.test(entry)) {
-            yield full;
-        }
-    }
-}
-
-const SPAWN_RE = /Bun\.spawn(Sync)?\(/g;
-
 for (const dir of SRC_DIRS) {
     for (const file of walk(dir)) {
         const rel = path.relative(ROOT, file);
@@ -82,17 +67,18 @@ for (const dir of SRC_DIRS) {
             // the spawn site's argv context (the statement may span lines)
             const window = lines.slice(i, Math.min(i + 8, lines.length)).join("\n");
 
-            // I1 — bare "hlwm" argv[0]
-            if (/Bun\.spawn(Sync)?\(\s*\[\s*"hlwm"/.test(window) || /spawnSelfDetached\(/.test(lines[i])) {
-                if (/Bun\.spawn(Sync)?\(\s*\[\s*"hlwm"/.test(window)) {
-                    failures.push(`${rel}:${i + 1}: I1 — bare "hlwm" argv; use selfCommand() (the HLWMI_INNER-marked path)`);
-                }
+            // I1 — bare "hlwm" argv[0] (self re-entry goes through
+            // the daemon binary by resolved path, never a bare name)
+            if (/Bun\.spawn(Sync)?\(\s*\[\s*"hlwm"/.test(window)) {
+                failures.push(`${rel}:${i + 1}: I1 — bare "hlwm" argv; spawn the resolved daemon path`);
             }
 
             // I2 — bare wrapped-utility argv[0] (direct or via the
             // spawn-file argument of hcRaw/Bun.spawn — a bare PATH
             // name would hit an agentic shim and loop). SAME-LINE only:
             // generated bash template text is not a Bun argv.
+            // EXEMPT: dunstctl/dunstify (notification infra, outside
+            // the wrapped-utility allowlist by design).
             const lineText = lines[i];
             const bareUtil = lineText.match(
                 /(?:Bun\.spawn(Sync)?\(\s*\[|hcRaw\()\s*"(herbstclient|herbstutil|herbctl)"/,
@@ -191,7 +177,7 @@ for (const dir of SRC_DIRS) {
         if (rel === "lib/soft.ts") continue;
         const text = readFileSync(file, "utf8");
         const stripped = text.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
-        for (const m of stripped.matchAll(/catch\s*(?:\([^)]*\))?\s*\{([^}]*)\}/g)) {
+        for (const m of stripped.matchAll(/catch\s*(?:\([^)]*\))?\s*\{((?:[^{}]*|\{[^{}]*\})*)\}/g)) {
             const body = m[1];
             const line = stripped.slice(0, m.index).split("\n").length;
             // a body ACTS when it calls, or decides (break/return X/
