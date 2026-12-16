@@ -245,6 +245,32 @@ for (const dir of SRC_DIRS) {
     }
 }
 
+// I11 — NO DISCARDED AWAIT OUTCOMES: an expression-statement `await`
+// of an OUTCOME-RETURNING call (hc, hcRaw, authedCall, daemonCall,
+// dispatch, interruptSession, sendSynthetic, sendPrompt) discards the
+// result — the "success announced before verified" class. The discard
+// must be EXPLICIT (`void …`) to count as a decision; checked
+// (`const r = …`/`if (!r)`) or returned pass.
+{
+    const outcomeCalls = /await\s+(?!void\b)(?:hc|hcRaw|authedCall|daemonCall|dispatch|interruptSession|sendSynthetic|sendPrompt)\s*\(/g;
+    for (const file of [...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "scripts"))]) {
+        const rel = path.relative(ROOT, file);
+        if (rel === SELF) continue;
+        const text = readFileSync(file, "utf8");
+        const stripped = text.split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+        for (const m of stripped.matchAll(outcomeCalls)) {
+            // an expression STATEMENT only: the preceding non-space char
+            // on the (trimmed) line must not be a return/assignment
+            const lineStart = stripped.lastIndexOf("\n", m.index) + 1;
+            const line = stripped.slice(lineStart, stripped.indexOf("\n", m.index));
+            const before = line.slice(0, line.indexOf("await")).trim();
+            if (before === "" && !line.includes("=") && !line.trim().startsWith("return")) {
+                failures.push(`${rel}:${line}: I11 — discarded await outcome (${line.trim().slice(0, 60)}…); check it, assign it, or void it explicitly`);
+            }
+        }
+    }
+}
+
 if (failures.length) {
     console.error(`invariant lint FAILED (${failures.length} violation${failures.length === 1 ? "" : "s"}):`);
     for (const f of failures) console.error(`  ${f}`);

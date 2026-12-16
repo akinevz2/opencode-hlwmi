@@ -108,7 +108,7 @@ export class PauseMachine {
             if (!hasConsumer(name)) {
                 throw new ResolutionError(`the transition '${key}' references an unbound message '${name}'`);
             }
-            await dispatch(name, foldCtx);
+            void await dispatch(name, foldCtx); // a message error propagates (the fold throws)
         }
         const before = this.state;
         if (this.state === before && transition.next !== before) {

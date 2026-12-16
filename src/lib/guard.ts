@@ -32,6 +32,6 @@ async function markActiveUrgent(): Promise<void> {
     const clients = await listClients();
     for (const c of await whichOpencodeClients(clients)) {
         // best effort: urgent flag only, no movement (spec §2c)
-        await hc("set_attr", `clients.${c.winid}.urgent`, "true");
+        void await hc("set_attr", `clients.${c.winid}.urgent`, "true"); // best-effort marking
     }
 }

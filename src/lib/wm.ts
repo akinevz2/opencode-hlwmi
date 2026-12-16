@@ -138,7 +138,10 @@ export async function readAttr(path: string): Promise<string | null> {
 export async function ensureLockAttr(): Promise<void> {
     const existing = await readAttr(LOCK_ATTR);
     if (existing !== null) return;
-    await hc("new_attr", "string", LOCK_ATTR);
+    const created = await hc("new_attr", "string", LOCK_ATTR);
+    if (!created?.ok && (await readAttr(LOCK_ATTR)) === null) {
+        throw new Error(`the lock attribute creation failed: ${created?.stderr?.trim() ?? "unreachable"}`);
+    }
 }
 
 /** The lock value: "<owner>#<refcount>" e.g. "operator:kine#2";

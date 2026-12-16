@@ -16,10 +16,10 @@ export default defineCommand({
     description: "minimize all dunst notifications, then re-show every agent-focus notification",
     handler: async () => {
         // 1) minimize everything dunst currently holds
-        await hcRaw("dunstctl", ["close-all"]);
+        void await hcRaw("dunstctl", ["close-all"]); // best-effort minimize
         // pop the history so the minimized stack drains as needed
         for (let i = 0; i < 5; i++) {
-            await hcRaw("dunstctl", ["history-pop"]);
+            void await hcRaw("dunstctl", ["history-pop"]); // best-effort drain
         }
 
         // 2) daemon-first re-show (the daemon re-arms its state machine)

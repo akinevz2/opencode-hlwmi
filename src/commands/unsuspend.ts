@@ -51,7 +51,10 @@ export default defineCommand({
                 console.log(`  skip ${entry.sessionID} (${entry.title}) — parked on tag '${SUSPENDED_TAG}'`);
                 continue;
             }
-            await sendPrompt(entry.sessionID, "user has approved continuation");
+            const sent = await sendPrompt(entry.sessionID, "user has approved continuation");
+            if (!sent) {
+                soft(`the continuation prompt to ${entry.sessionID} FAILED`, "the api call was rejected");
+            }
             resumed++;
         }
 

@@ -158,15 +158,22 @@ export class ManagedTerminal {
     }
 
     /** the bottom-right placement (the daemon, once the rule hook
-     *  lands the winid) */
+     *  lands the winid) — the writes VERIFIED (the placement is the
+     *  contract; a failed geometry write is a wrong-positioned
+     *  terminal posing as placed) */
     async place(monitorAttrs: any): Promise<void> {
         if (!this.winid) throw new Error("place before the window id is known");
         const { w, h, x, y } = geometryFromMonitor(monitorAttrs, this.cols, this.rows);
         if (!this.opts.tiling) {
-            await hc("set_attr", `clients.${this.winid}.floating`, "true");
-            await hc("set_attr", `clients.${this.winid}.floating_geometry`, `${w}x${h}+${x}+${y}`);
+            const floated = await hc("set_attr", `clients.${this.winid}.floating`, "true");
+            if (!floated?.ok) throw new Error(`the floating flag write failed for ${this.winid}`);
+            const placed = await hc("set_attr", `clients.${this.winid}.floating_geometry`, `${w}x${h}+${x}+${y}`);
+            if (!placed?.ok) throw new Error(`the geometry write failed for ${this.winid}: ${placed?.stderr?.trim() ?? "unreachable"}`);
         }
-        if (this.opts.distracting) await hc("jumpto", this.winid);
+        if (this.opts.distracting) {
+            const jumped = await hc("jumpto", this.winid);
+            if (!jumped?.ok) throw new Error(`the focus grab failed for ${this.winid}`);
+        }
     }
 
     /** grow to the reported bounds (within caps) */
@@ -203,7 +210,8 @@ export class ManagedTerminal {
         const clients = await listClients();
         const win = clients.find((c) => c.klass === klass);
         if (!win) return false;
-        await hc("close", win.winid);
+        const closed = await hc("close", win.winid);
+        if (!closed?.ok) throw new Error(`the observer close failed for ${win.winid}`);
         return true;
     }
 }
@@ -238,7 +246,8 @@ export async function spawnObserver(
     await Bun.$`chmod 755 ${wrapper}`.quiet();
 
     // the spawn rule: the hook announces the winid on the stream
-    await hc("lock");
+    const locked = await hc("lock");
+    if (!locked?.ok) throw new Error("the WM lock failed — the observer spawn cannot be focus-safe");
     try {
         if (!opts.tiling) {
             await hc("rule", "once", `class=${klass}`, "floating=on", `focus=${opts.distracting ? "on" : "off"}`, `hook=hlwmi_observer_spawned`);
@@ -280,7 +289,8 @@ export async function spawnObserver(
         void resolveWinid();
         return termHandle;
     } finally {
-        await hc("unlock");
+        const unlocked = await hc("unlock");
+        if (!unlocked?.ok) soft("the WM unlock after the observer spawn", unlocked?.stderr ?? "unreachable");
     }
 }
 

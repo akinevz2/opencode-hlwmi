@@ -166,8 +166,16 @@ export class Supervisor {
         }
 
         for (const s of targets) {
-            await interruptSession(s.id);
-            await sendSynthetic(s.id, "hlwm api interface was just paused by the user to perform intervention");
+            // VERIFIED (R8): a failed interrupt is a loud error — the
+            // suspension must not pretend it paused someone
+            const interrupted = await interruptSession(s.id);
+            if (!interrupted) {
+                console.error(`hlwm daemon: the interrupt of ${s.id} FAILED — the session was not paused`);
+            }
+            const messaged = await sendSynthetic(s.id, "hlwm api interface was just paused by the user to perform intervention");
+            if (!messaged) {
+                soft(`the pause message to ${s.id} failed`, "rejected by the api");
+            }
         }
         this.journal = targets.map((s) => ({
             sessionID: s.id, title: s.title, interruptedAt: Date.now(), halted: false,
@@ -267,7 +275,8 @@ export class Supervisor {
             case "focus": {
                 const win = await findSessionWindow(title);
                 if (!win) throw new Error(`no window for session ${sessionID} ('${title}') — cannot bring to foreground`);
-                await hc("jumpto", win);
+                const jumped = await hc("jumpto", win);
+                if (!jumped?.ok) soft(`the jumpto to ${win} failed`, jumped?.stderr ?? "unreachable");
                 break;
             }
             case "focus-resume": {
@@ -275,9 +284,11 @@ export class Supervisor {
                 // prompt + retire this session's notification
                 const win = await findSessionWindow(title);
                 if (!win) throw new Error(`no window for session ${sessionID} ('${title}') — cannot bring to foreground`);
-                await hc("jumpto", win);
+                const jumped = await hc("jumpto", win);
+                if (!jumped?.ok) soft(`the jumpto to ${win} failed`, jumped?.stderr ?? "unreachable");
                 if (!j) throw new Error(`cannot resume ${sessionID}: no journal entry`);
-                await sendPrompt(sessionID, "user has approved continuation");
+                const sent = await sendPrompt(sessionID, "user has approved continuation");
+                if (!sent) throw new Error(`the continuation prompt to ${sessionID} was rejected`);
                 this.journal = this.journal.filter((e) => e.sessionID !== sessionID);
                 await mirrorJournal(this);
                 this.notifications.get(key)?.cancel();
@@ -343,7 +354,7 @@ export class Supervisor {
             return;
         }
         try {
-            await dispatch(name, { socket, req, sup: this });
+            void await dispatch(name, { socket, req, sup: this }); // a consumer error replies via the catch
         } catch (e) {
             this.reply(socket, { ok: false, error: e instanceof Error ? e.message : String(e) });
         }
@@ -462,7 +473,8 @@ export class Supervisor {
                 console.error(`skip ${e.sessionID} (${e.title}) — parked on tag '${SUSPENDED_TAG}'`);
                 continue;
             }
-            await sendPrompt(e.sessionID, "user has approved continuation");
+            const sent = await sendPrompt(e.sessionID, "user has approved continuation");
+            if (!sent) soft(`the continuation prompt to ${e.sessionID} failed`, "rejected by the api");
         }
     }
 
@@ -558,7 +570,7 @@ export async function runDaemon(operator: string, adopt = false): Promise<void> 
     // the declared sequence — the structure is the data
     const steps = ["daemon-init:deps", "daemon-init:bind", "daemon-init:meta", "daemon-init:machine", "daemon-init:ready"];
     for (const step of steps) {
-        await dispatch(step, { sup, operator, adopt });
+        void await dispatch(step, { sup, operator, adopt }); // a step failure THROWS through
     }
 
     // the keep-alive: the hook stream child + the listen server are

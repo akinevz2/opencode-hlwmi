@@ -70,7 +70,12 @@ export async function withFlock<T>(body: () => Promise<T>): Promise<T> {
 
 async function write(value: string): Promise<void> {
     await ensureLockAttr();
-    await hc("set_attr", LOCK_ATTR, value); // the single atomic WM write
+    // the single atomic WM write — VERIFIED: a failed write would lie
+    // about the lock state (the whole machine reads this attribute)
+    const r = await hc("set_attr", LOCK_ATTR, value);
+    if (!r?.ok) {
+        throw new Error(`the lock write failed (set_attr ${LOCK_ATTR} '${value}'): ${r?.stderr?.trim() ?? "herbstclient unreachable"}`);
+    }
 }
 
 /** Take/increment the lock (suspend). Sets the locking PID. */
@@ -87,7 +92,8 @@ export async function acquire(operator: string): Promise<number> {
         }
         await write(`${owner}#${refcount}`);
         await ensureLockAttr();
-        await hc("set_attr", LOCK_PID_ATTR, String(process.pid));
+        const pidWrite = await hc("set_attr", LOCK_PID_ATTR, String(process.pid));
+        if (!pidWrite?.ok) soft("the lock pid write (non-fatal)", pidWrite?.stderr ?? "unreachable");
         return refcount;
     });
 }

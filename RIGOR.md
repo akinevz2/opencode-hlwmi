@@ -19,6 +19,7 @@
 - the wrapped utilities are spawned via resolveUtility only (absolute, shim-skipped).
 - a session is tracked (interrupted/notified) only when it has an existing terminal window.
 - both binaries carry the same version+sha+builtAt from the shared build-meta module.
+- no discarded await outcomes: an await of an outcome-returning call is checked, assigned, or explicitly voided (lint I11).
 - the witness check fails the build when any allowed utility's surface changes.
 
 ## invariants (cont.)
@@ -33,6 +34,8 @@
 - [x] R2 | daemon/server.ts | item text vs internal key mismatch made all actions no-ops | guard: label mapping + journal receipt
 - [x] R4 | wm.ts resolveUtility | Bun.file().exists() is a Promise; bare use returned a nonexistent candidate | guard: statSync + lint I2
 - [ ] R6a | lib/resources/* | the event-driven resource layer (hooks/pause/notify-manager/observer) needs a live cycle test | guard: pending
+
+- [x] R8 | daemon/server.ts runSuspension | discarded interrupt/sendSynthetic outcomes — a failed interrupt was a silent miss | guard: lint I11 (verified outcomes; the deliberate discards explicit-void)
 
 ## waived
 - suspend TTY gate: keybind spawns (herbstclient ancestry) accepted as the operator's hand — by design.
